@@ -1,0 +1,16 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "426jZcZer8X_R9jJNlFm8"
+uri = "file://generated-artifacts/filtered-production-logs-2026-11-23.html"
+type = "html"
+title = "Filtered production logs"
+description = "82 matching lines in chronological order, with UTC timestamps."
+logical_id = "44ff53c9-620e-4daa-8d37-fcd16011772e"
+content_hash = "sha256:d8a13b8ed9cb6d97ad8e33e9ec50407fc83392e5384111edc8ea934a29b2673e"
+size = 18999
+mtime_ms = 1795447046274
+storage_uri = "gcs://replit-rams-assets-sisko/rams/assets/repl:b4bda058-6887-4b5f-a0f0-79aa7581d49e/44ff53c9-620e-4daa-8d37-fcd16011772e/6748653c-364e-4aff-9887-fa2ceae7f3ca"
+storage_version_token = "1795447048369477"
+content_type = "text/html"
