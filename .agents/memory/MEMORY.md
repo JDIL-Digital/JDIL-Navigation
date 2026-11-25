@@ -1,1 +1,2 @@
+- [Change permission rule](change-permission-rule.md) — never change code, deployment, or config without the user's explicit permission; read and report only.
 - [GitHub sync workflow](github-sync.md) — fixes now upstream; use authenticated gitPull/gitPush callbacks (anonymous access 404s when repo is private); never overwrite .replit; verify ws fix after pulls.
