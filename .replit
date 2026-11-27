@@ -52,3 +52,4 @@ timeoutMs = 180000
 
 [userenv.production]
 ALERTS_ENABLED = "false"
+STATUS_EMAIL_ENABLED = "false"
