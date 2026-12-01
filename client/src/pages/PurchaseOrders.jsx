@@ -1,8 +1,9 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { fetchAllRows } from '../utils/supabaseHelpers'
 import { useAuth } from '../context/AuthContext'
+import useSilentRefresh from '../hooks/useSilentRefresh'
 import { calcStatus, isPurchaseStale, isDeliveryStale } from '../utils/helpers'
 import { OVERDUE_DAYS } from '../utils/constants'
 import POTable from '../components/ui/POTable'
@@ -47,6 +48,7 @@ export default function PurchaseOrders() {
   const [orders, setOrders] = useState([])
   const [pendingItemPoIds, setPendingItemPoIds] = useState(new Set())
   const [loading, setLoading] = useState(true)
+  const initialLoadRef = useRef(false)   // becomes true after the first fetch
   const [filters, setFilters] = useState(emptyPOFilters())
   const [quickFilter, setQuickFilter] = useState(null)  // { key, label, predicate }
   const [selectedPO, setSelectedPO] = useState(null)
@@ -62,8 +64,11 @@ export default function PurchaseOrders() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function load() {
-    setLoading(true)
+  // silent=true → background refresh: keep existing content on screen, no spinner.
+  // The full-screen spinner shows only on the very first load (no data yet).
+  async function load({ silent = false } = {}) {
+    const showSpinner = !silent && !initialLoadRef.current
+    if (showSpinner) setLoading(true)
     let q = supabase.from('po_orders').select('*').order('updated_at', { ascending: false })
     if (profile?.role === 'purchase' && profile?.team_code)
       q = q.eq('buyer_code', profile.team_code)
@@ -71,10 +76,17 @@ export default function PurchaseOrders() {
     const [data, items] = await Promise.all([fetchAllRows(q), fetchAllRows(itemsQuery)])
     setOrders(data || [])
     setPendingItemPoIds(new Set((items || []).filter(it => Number(it.quantity_pending) > 0).map(it => it.po_id)))
-    setLoading(false)
+    initialLoadRef.current = true
+    if (showSpinner) setLoading(false)
   }
 
-  useEffect(() => { load() }, [profile])
+  // Refetch only on a genuine identity change (login / role / team) — NOT on a
+  // token refresh that returns the same primitives. Prevents the full-page flash.
+  // load() reads profile.role + profile.team_code, so those are the deps (not rig_name).
+  useEffect(() => { load() }, [profile?.id, profile?.role, profile?.team_code])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Silent background refresh every 5 min so new POs / edits appear without a flash.
+  useSilentRefresh(() => load({ silent: true }), 5 * 60 * 1000)
 
   const filtered = useMemo(() => {
     let r = applyPOFilters(orders, filters)

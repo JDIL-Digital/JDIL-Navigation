@@ -54,13 +54,17 @@ export function AuthProvider({ children }) {
       setLoading(false)
     })
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null)
-      if (session?.user) {
-        fetchProfile(session.user.id)
-      } else {
+      // Only (re)fetch the profile on genuine sign-in / sign-out. TOKEN_REFRESHED
+      // and USER_UPDATED fire on a timer (token rotation) and on tab focus without
+      // the profile row changing — refetching there replaced `profile` with a new
+      // object reference and triggered a full-page reload on the data pages.
+      if (event === 'SIGNED_OUT' || !session?.user) {
         setProfile(null)
         setProfileLoading(false)
+      } else if (event === 'SIGNED_IN') {
+        fetchProfile(session.user.id)
       }
     })
 
