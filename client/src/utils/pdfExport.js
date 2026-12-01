@@ -66,7 +66,7 @@ export function generatePDF(type, orders, profile) {
       ['Status', calcStatus(po)],
       ['Days Elapsed', `${daysElapsed(po.po_date)} days`],
       ['Promised Ready Date', formatDate(po.promised_ready_date)],
-      ['Material Description', po.material_description],
+      ['Material Description', po.material_description_1 || po.material_description_2 || po.material_description || '—'],
       ['Material Description 2', po.material_description_2 || '—'],
     ]
 
@@ -121,7 +121,7 @@ export function generatePDF(type, orders, profile) {
       o.mr_number || '—',
       o.rig_name || '—',
       o.vendor_name || '—',
-      (o.material_description || '').substring(0, 40),
+      (o.material_description_1 || o.material_description_2 || o.material_description || '').substring(0, 40),
       calcStatus(o),
       formatDate(o.po_date),
       formatDate(o.promised_ready_date),

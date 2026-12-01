@@ -21,8 +21,8 @@ const cron = require('node-cron')
 const { supabase } = require('./supabaseAdmin')
 const { stageRig, promoteRun } = require('./bcSyncService')
 
-// 15 rig prefixes, iterated in order. Matches RIG_PREFIX_OPTIONS in the client.
-const RIG_PREFIXES = ['RD1', 'RD1DD', 'RV1', 'RV1DD', 'RJS', 'RJSDD', 'RJE', 'RJEDD', 'RJSUP', 'RJSUPDD', 'MLU', 'DDD', 'TAWS', 'RIG', 'RGEN']
+// 18 rig prefixes, iterated in order. RJSPDD/RJP/RJPDD added (see bc_rig_mapping v33).
+const RIG_PREFIXES = ['RD1', 'RD1DD', 'RV1', 'RV1DD', 'RJS', 'RJSDD', 'RJE', 'RJEDD', 'RJSUP', 'RJSUPDD', 'MLU', 'DDD', 'TAWS', 'RIG', 'RGEN', 'RJSPDD', 'RJP', 'RJPDD']
 const FISCAL_YEARS = ['2627', '2728']         // current + next
 const RIG_DELAY_MS = 30_000                     // be gentle on BC between rigs
 const PER_RIG_TIMEOUT_MS = 10 * 60_000          // per-rig ceiling — a hung BC call can't stall the whole run (enforced via Promise.race)
