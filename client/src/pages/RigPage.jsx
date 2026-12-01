@@ -1,7 +1,8 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { fetchAllRows } from '../utils/supabaseHelpers'
 import { useAuth } from '../context/AuthContext'
+import useSilentRefresh from '../hooks/useSilentRefresh'
 import { calcStatus } from '../utils/helpers'
 import POTable from '../components/ui/POTable'
 import PODetailPanel from '../components/ui/PODetailPanel'
@@ -13,21 +14,31 @@ export default function RigPage() {
   const { profile } = useAuth()
   const [orders, setOrders] = useState([])
   const [loading, setLoading] = useState(true)
+  const initialLoadRef = useRef(false)   // becomes true after the first fetch
   const [filters, setFilters] = useState(emptyPOFilters())
   const [selectedPO, setSelectedPO] = useState(null)
   const [exportOpen, setExportOpen] = useState(false)
 
-  async function load() {
-    setLoading(true)
+  // silent=true → background refresh: keep existing content on screen, no spinner.
+  // The full-screen spinner shows only on the very first load (no data yet).
+  async function load({ silent = false } = {}) {
+    const showSpinner = !silent && !initialLoadRef.current
+    if (showSpinner) setLoading(true)
     let q = supabase.from('po_orders').select('*').order('updated_at', { ascending: false })
     if (profile?.role === 'rig' && profile?.rig_name)
       q = q.eq('rig_name', profile.rig_name)
     const data = await fetchAllRows(q)
     setOrders(data || [])
-    setLoading(false)
+    initialLoadRef.current = true
+    if (showSpinner) setLoading(false)
   }
 
-  useEffect(() => { load() }, [profile])
+  // Refetch only on a genuine identity change (login / role / rig) — NOT on a
+  // token refresh that returns the same primitives. Prevents the full-page flash.
+  useEffect(() => { load() }, [profile?.id, profile?.role, profile?.rig_name])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Silent background refresh every 5 min so new POs / edits appear without a flash.
+  useSilentRefresh(() => load({ silent: true }), 5 * 60 * 1000)
 
   const filtered = useMemo(() => applyPOFilters(orders, filters), [orders, filters])
 

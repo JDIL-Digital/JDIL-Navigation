@@ -1,8 +1,9 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { fetchAllRows } from '../utils/supabaseHelpers'
 import { useAuth } from '../context/AuthContext'
+import useSilentRefresh from '../hooks/useSilentRefresh'
 import { calcStatus, calcReverseLogisticsStatus } from '../utils/helpers'
 import { PO_RIG_OPTIONS, OVERDUE_DAYS, LOGISTICS_LOCATION_GROUPS } from '../utils/constants'
 import KPICard from '../components/ui/KPICard'
@@ -113,13 +114,17 @@ export default function Dashboard() {
   const [lineItems, setLineItems] = useState([])
   const [rlJobs, setRlJobs]       = useState([])
   const [loading, setLoading]     = useState(true)
+  const initialLoadRef            = useRef(false)   // becomes true after the first fetch
   const [rigFilter, setRigFilter] = useState('all')
   const [activeDrill, setActiveDrill] = useState(null) // { group, key, title, predicate }
   const [selectedPO, setSelectedPO] = useState(null)
 
   // ── Fetch ────────────────────────────────────────────────────────────────
-  async function load() {
-    setLoading(true)
+  // silent=true → background refresh: keep existing content on screen, no spinner.
+  // The full-screen spinner shows only on the very first load (no data yet).
+  async function load({ silent = false } = {}) {
+    const showSpinner = !silent && !initialLoadRef.current
+    if (showSpinner) setLoading(true)
     let q = supabase.from('po_orders').select('*').order('updated_at', { ascending: false })
     if (profile?.role === 'rig' && profile?.rig_name) q = q.eq('rig_name', profile.rig_name)
     const itemsQuery = supabase.from('po_line_items').select('id, po_id, quantity_ordered, quantity_delivered, quantity_pending')
@@ -137,10 +142,16 @@ export default function Dashboard() {
       const resp = await fetch('/api/rl/jobs', { headers: { Authorization: `Bearer ${session?.access_token}` } })
       if (resp.ok) setRlJobs(await resp.json())
     } catch (e) { console.warn('Dashboard RL fetch failed:', e) }
-    setLoading(false)
+    initialLoadRef.current = true
+    if (showSpinner) setLoading(false)
   }
 
-  useEffect(() => { load() }, [profile])   // eslint-disable-line react-hooks/exhaustive-deps
+  // Refetch only on a genuine identity change (login / role / rig) — NOT on a
+  // token refresh that returns the same primitives. Prevents the full-page flash.
+  useEffect(() => { load() }, [profile?.id, profile?.role, profile?.rig_name])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Silent background refresh every 5 min so new POs / edits appear without a flash.
+  useSilentRefresh(() => load({ silent: true }), 5 * 60 * 1000)
 
   // ── Rig-scoped dataset ──────────────────────────────────────────────────────
   const filtered = useMemo(
