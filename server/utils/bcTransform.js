@@ -191,10 +191,17 @@ function transformLinkedOrder(linkedOrder, parentBO, lookups = {}) {
     po_number:              linkedOrder.documentNo,
     vendor_code:            linkedOrder.vendorNo,
     vendor_name:            linkedOrder.vendorName,
-    material_description:   linkedOrder.Desc1 || null,
+    // "Material Description 1" (material_description_1 column) ← BC Desc1  (read-only)
+    // "Material Description 2" (material_description_2 column) ← BC Desc2
+    // Legacy material_description is no longer written from BC (Phase 2 flag): its
+    // existing values are preserved and readers fall back to the two columns above.
+    material_description_1: linkedOrder.Desc1 || null,
     material_description_2: linkedOrder.Desc2 || null,
     po_date:                parseDate(linkedOrder.POReleasedDate),
     po_status:              mapPOStatus(linkedOrder.poStatus),
+    // Raw BC PO status (read-only display), separate from the mapped JDIL status
+    // above. BC XML-encodes spaces as "_x0020_" — decoded in decodeBcStatus.
+    bc_po_status:           decodeBcStatus(linkedOrder.poStatus),
 
     // Buyer handling
     buyer_code:     buyerLookup.jdil_code ?? null,
@@ -230,6 +237,19 @@ function mapPOStatus(bcStatus) {
   }
   const key = String(bcStatus).trim()
   return map[key] !== undefined ? map[key] : bcStatus   // unknown → original value
+}
+
+/**
+ * Decode a raw BC poStatus for read-only display, replacing XML-encoded spaces
+ * ("_x0020_") with real spaces. e.g. "Pending_x0020_Approval" → "Pending Approval".
+ * Empty/blank → null.
+ * @param {string|null|undefined} bcStatus
+ * @returns {string|null}
+ */
+function decodeBcStatus(bcStatus) {
+  if (bcStatus == null) return null
+  const s = String(bcStatus).replace(/_x0020_/g, ' ').trim()
+  return s || null
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -329,6 +349,7 @@ module.exports = {
   transformBlanketOrder,
   transformLinkedOrder,
   mapPOStatus,
+  decodeBcStatus,
   parseDate,
   isWithinSyncRange,
   processReceiptHeaders,

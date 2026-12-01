@@ -26,12 +26,15 @@ const FIELD_SECTIONS = [
     label: 'Purchase Details',
     fields: [
       { key: 'mr_number',             label: 'MR Number',                  type: 'text' },
+      { key: 'mr_date',               label: 'MR Date',                    type: 'date', adminOnly: true },
       { key: 'po_number',             label: 'PO Number',                  type: 'text' },
+      { key: 'bc_po_status',          label: 'PO Status',                  type: 'text', adminOnly: true },
       { key: 'po_date',               label: 'PO Date',                    type: 'date' },
       { key: 'rig_name',              label: 'Rig / Location',             type: 'select', options: PO_RIG_OPTIONS },
       { key: 'delivery_mode',         label: 'Delivery Mode',              type: 'select', options: DELIVERY_MODES },
       { key: 'buyer_code',            label: 'Buyer Code',                 type: 'select', options: BUYER_CODES },
-      { key: 'material_description_2',label: 'Material Description 2',      type: 'textarea' },
+      { key: 'material_description_1', label: 'Material Description 1',     type: 'textarea', adminOnly: true },
+      { key: 'material_description_2', label: 'Material Description 2',     type: 'textarea', bcReadOnly: true },
       { key: 'promised_ready_date',   label: 'Promised Ready Date',        type: 'date' },
       { key: 'vendor_name',           label: 'Vendor Name (Company)',      type: 'text' },
       { key: 'vendor_contact_name',   label: 'Vendor Contact Person Name', type: 'text' },
@@ -245,6 +248,7 @@ export default function PODetailPanel({ po, onClose, onSave }) {
   }
 
   const role      = profile?.role
+  const isAdmin   = role === 'admin'
   const teamCode  = profile?.team_code
   const canEdit   = (key) => canEditField(role, key)
   const canSave   = hasAnyEditableField(role)
@@ -521,7 +525,14 @@ export default function PODetailPanel({ po, onClose, onSave }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {section.fields.filter(f => showField(f.key)).map(f => {
                   const wide = f.type === 'textarea'
-                  const editable = canEdit(f.key)
+                  // adminOnly: BC-owned fields (MR Date, PO Status, Material
+                  // Description 1) — editable by admin only, locked for every other
+                  // role. bcReadOnly: Material Description 2 is locked on BC-synced
+                  // POs (bc_source=true) for non-admin roles; admin can always edit,
+                  // and manual POs keep normal edit rules (purchase editable).
+                  const adminLocked = f.adminOnly && !isAdmin
+                  const bcLocked = f.bcReadOnly && form.bc_source === true && !isAdmin
+                  const editable = !adminLocked && !bcLocked && canEdit(f.key)
 
                   if (!editable) {
                     // Display read-only with lock icon

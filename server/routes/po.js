@@ -219,6 +219,23 @@ router.patch('/:id', requireAuth, async (req, res) => {
     })
   }
 
+  // Material Description 1 (material_description_1) is BC-owned: editable by admin
+  // only, locked for every other role. Enforced by the role field-permission system
+  // (admin => null/all; it is in no other role's list, so validateUpdateFields above
+  // already returns 403 for non-admin). mr_date and bc_po_status are admin-only by
+  // the same mechanism — no extra guard needed here.
+  //
+  // Material Description 2 (material_description_2) is read-only on BC-synced POs
+  // (bc_source=true) for NON-ADMIN roles; admin can edit it on any PO. Manual POs
+  // (bc_source false/null) keep normal rules (purchase editable). Update route only —
+  // PO creation is unaffected.
+  if (req.user.role !== 'admin' && current.bc_source === true && 'material_description_2' in sanitised) {
+    return res.status(403).json({
+      error: 'Material Description 2 is read-only on BC-synced POs — it can only be updated by an admin or BC sync.',
+      forbidden: ['material_description_2'],
+    })
+  }
+
   const merged     = { ...current, ...sanitised }
   const newStatus  = calcStatus(merged)
   const newElapsed = daysElapsed(merged.po_date)

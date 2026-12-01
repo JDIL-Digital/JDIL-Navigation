@@ -148,8 +148,8 @@ async function stageRig({ rig_prefix, fiscal_years, runId, label }) {
         mr_number: td.mr_number, mr_description: td.mr_description, mr_date: td.mr_date,
         rig_name: td.rig_name, office_location: td.office_location,
         po_number: td.po_number, vendor_code: td.vendor_code, vendor_name: td.vendor_name,
-        material_description: td.material_description, material_description_2: td.material_description_2,
-        po_date: td.po_date, po_status: td.po_status,
+        material_description_1: td.material_description_1, material_description_2: td.material_description_2,
+        po_date: td.po_date, po_status: td.po_status, bc_po_status: td.bc_po_status,
         buyer_code: td.buyer_code, buyer_code_raw: td.buyer_code_raw,
         grn_number: po.gran_data?.grn_number ?? null, gran_date: po.gran_data?.gran_date ?? null,
         bc_blanket_order_id: td.bc_blanket_order_id, bc_linked_order_id: td.bc_linked_order_id,
@@ -295,6 +295,24 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
         continue
       }
 
+      // FIX 3: existing PO (UPDATE case) — fill the 3 material-description fields
+      // from BC ONLY where the PO's current value is empty. Never overwrite a
+      // manual edit or a value a prior sync already wrote. Runs for both the
+      // "add line items" and "all items present" paths; also stamps bc_last_synced.
+      // Other PO fields (status/vendor/dates) stay untouched; bc_source stays true.
+      {
+        const { data: curRows } = await supabase.from('po_orders')
+          .select('material_description_1, material_description_2')
+          .eq('id', poId).limit(1)
+        const cur = curRows?.[0] || {}
+        const isEmpty = v => v == null || String(v).trim() === ''
+        const patch = { bc_last_synced: now() }
+        for (const k of ['material_description_1', 'material_description_2']) {
+          if (isEmpty(cur[k]) && !isEmpty(s[k])) patch[k] = s[k]
+        }
+        await supabase.from('po_orders').update(patch).eq('id', poId)
+      }
+
       if (newLis.length === 0) {
         pos_skipped++
         await supabase.from('bc_po_staging')
@@ -337,9 +355,8 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
           .eq('id', newLis[k].id)
       }
 
-      // PART 5: prove BC data was processed against this PO (do NOT touch any
-      // other PO field — status/vendor/dates are manual edits; bc_source stays true).
-      await supabase.from('po_orders').update({ bc_last_synced: now() }).eq('id', poId)
+      // (bc_last_synced + any fill-if-empty material fields were already written
+      // above for this existing PO — see FIX 3 block.)
 
       await supabase.from('bc_po_staging')
         .update({ promotion_status: 'promoted', promoted_at: now(), promoted_po_id: poId,
@@ -362,8 +379,8 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
       mr_number: s.mr_number, po_number: s.po_number, mr_description: s.mr_description,
       mr_date: dateOrNull(s.mr_date), rig_name: s.rig_name, office_location: s.office_location,
       vendor_code: s.vendor_code, vendor_name: s.vendor_name,
-      material_description: s.material_description, material_description_2: s.material_description_2,
-      po_date: dateOrNull(s.po_date), status: s.po_status, buyer_code: s.buyer_code,
+      material_description_1: s.material_description_1, material_description_2: s.material_description_2,
+      po_date: dateOrNull(s.po_date), status: s.po_status, bc_po_status: s.bc_po_status, buyer_code: s.buyer_code,
       grn_number: s.grn_number, delivered_to_rig_date: dateOrNull(s.gran_date),
       quantities_pending_confirmation: s.quantities_pending_confirmation,
       bc_blanket_order_id: s.bc_blanket_order_id, bc_linked_order_id: s.bc_linked_order_id,

@@ -180,7 +180,7 @@ function newPOEmail(po, createdByName = 'System') {
       ${detailRow('MR Number',           po.mr_number)}
       ${detailRow('Rig Name',            po.rig_name)}
       ${detailRow('Vendor',              po.vendor_name)}
-      ${detailRow('Material',            po.material_description)}
+      ${detailRow('Material',            po.material_description_1 || po.material_description_2 || po.material_description)}
       ${detailRow('Buyer Code',          po.buyer_code)}
       ${detailRow('Promised Ready Date', fmtDate(po.promised_ready_date))}
       ${detailRow('Created By',          createdByName)}
@@ -229,7 +229,7 @@ function statusChangedEmail(po, oldStatus, newStatus, updatedByName = 'System') 
       ${detailRow('PO Number',   po.po_number, true)}
       ${detailRow('Rig Name',    po.rig_name)}
       ${detailRow('Vendor',      po.vendor_name)}
-      ${detailRow('Material',    po.material_description)}
+      ${detailRow('Material',    po.material_description_1 || po.material_description_2 || po.material_description)}
       ${detailRow('Updated By',  updatedByName)}
       ${detailRow('Updated At',  fmtDateTime(new Date().toISOString()))}
     </table>
