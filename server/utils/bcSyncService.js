@@ -295,22 +295,88 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
         continue
       }
 
-      // FIX 3: existing PO (UPDATE case) — fill the 3 material-description fields
-      // from BC ONLY where the PO's current value is empty. Never overwrite a
-      // manual edit or a value a prior sync already wrote. Runs for both the
-      // "add line items" and "all items present" paths; also stamps bc_last_synced.
-      // Other PO fields (status/vendor/dates) stay untouched; bc_source stays true.
+      // Existing PO (UPDATE case) — three safe, independent writes. Vendor, po_date
+      // and logistics dates stay untouched; bc_source stays true throughout.
       {
         const { data: curRows } = await supabase.from('po_orders')
-          .select('material_description_1, material_description_2')
+          .select('bc_source, status, grn_number, delivered_to_rig_date, other_remarks, material_description_1, material_description_2')
           .eq('id', poId).limit(1)
         const cur = curRows?.[0] || {}
         const isEmpty = v => v == null || String(v).trim() === ''
+
+        // (a) FIX 3 — fill material_description_1/2 from BC ONLY where the PO's
+        //     current value is empty. Never overwrite a manual edit or a prior
+        //     sync. Also stamps bc_last_synced. (Unchanged behaviour.)
         const patch = { bc_last_synced: now() }
         for (const k of ['material_description_1', 'material_description_2']) {
           if (isEmpty(cur[k]) && !isEmpty(s[k])) patch[k] = s[k]
         }
         await supabase.from('po_orders').update(patch).eq('id', poId)
+
+        // (b) GRN smart propagation — when staging carries a GRN (number + date):
+        //     compare with the PO's current values. Same → skip. Different → write
+        //     it through (BC wins) and mark 'Delivered to Rig'; if the PO already
+        //     held a GRN/date (e.g. entered by the rig), APPEND an audit note to
+        //     other_remarks preserving the old value before overwriting (never
+        //     deletes existing remarks). Guarded by bc_source=true so the 235
+        //     original manual POs are never touched.
+        const stagedGrnDate = dateOrNull(s.gran_date)
+        const hasStagingGrn = !isEmpty(s.grn_number) && !isEmpty(stagedGrnDate)
+        if (hasStagingGrn && cur.bc_source === true) {
+          const grnDiffers =
+            cur.grn_number !== s.grn_number ||
+            String(cur.delivered_to_rig_date || '') !== String(stagedGrnDate || '')
+          if (!grnDiffers) {
+            console.log(`[bc-promote] GRN already correct for PO ${s.po_number} - skipped`)
+          } else {
+            const oldGrn = cur.grn_number
+            const oldDate = cur.delivered_to_rig_date
+            const hadOld = !isEmpty(oldGrn) || !isEmpty(oldDate)
+            const upd = {
+              grn_number:            s.grn_number,
+              delivered_to_rig_date: stagedGrnDate,
+              status:                'Delivered to Rig',
+              updated_at:            now(),
+            }
+            if (hadOld) {
+              const today = now().slice(0, 10)   // YYYY-MM-DD
+              const note = `GRN updated from BC on ${today}. Previous GRN entered by rig: ${oldGrn || 'none'}, Previous Date: ${oldDate || 'none'}`
+              upd.other_remarks = isEmpty(cur.other_remarks) ? note : `${cur.other_remarks} | ${note}`
+              console.log(`[bc-promote] GRN updated for PO ${s.po_number}: NEW=${s.grn_number}, OLD=${oldGrn || 'none'}, remark added`)
+            } else {
+              console.log(`[bc-promote] GRN set for PO ${s.po_number}: value=${s.grn_number} (previously empty)`)
+            }
+            await supabase.from('po_orders').update(upd).eq('id', poId).eq('bc_source', true)
+          }
+        } else if (hasStagingGrn && cur.bc_source !== true) {
+          console.log(`[bc-promote] Skipped GRN update for PO ${s.po_number}: not BC source`)
+        }
+
+        // (c) Received-qty sync — for line items ALREADY on this PO, raise
+        //     quantity_delivered UP to BC's aggregated qty_received when BC reports
+        //     more received than we currently hold. Never lowers a value; BC-sourced
+        //     POs only. The add-missing-line-items flow below is unchanged.
+        if (cur.bc_source === true) {
+          const dupLis = stagingLis.filter(li => !newLis.includes(li) && Number(li.qty_received) > 0)
+          if (dupLis.length) {
+            const codes = [...new Set(dupLis.map(li => li.item_code))]
+            const { data: existingRows } = await supabase.from('po_line_items')
+              .select('id, item_name, quantity_delivered').eq('po_id', poId).in('item_name', codes)
+            const rowByName = new Map()
+            for (const r of existingRows || []) if (!rowByName.has(r.item_name)) rowByName.set(r.item_name, r)
+            for (const li of dupLis) {
+              const row = rowByName.get(li.item_code)
+              if (!row) continue
+              const staged = Number(li.qty_received)
+              const current = Number(row.quantity_delivered) || 0
+              if (staged > current) {
+                await supabase.from('po_line_items')
+                  .update({ quantity_delivered: staged, updated_at: now() }).eq('id', row.id)
+                console.log(`[bc-promote] Updated qty_received for PO ${s.po_number} item ${li.item_code}: ${current} -> ${staged}`)
+              }
+            }
+          }
+        }
       }
 
       if (newLis.length === 0) {
