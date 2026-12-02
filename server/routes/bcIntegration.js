@@ -27,14 +27,14 @@ router.use((req, res, next) => {
   next()
 })
 
-// Extract the rig prefix from a BC documentNo.
+// Extract the rig prefix from a BC documentNo — always the FIRST '/'-segment.
 //   "RD1/BO/2627/00105"   → "RD1"
-//   "RIG/TAWS/BO/.../..."  → "RIG/TAWS"
+//   "RIG/BO/2627/.../..."  → "RIG"  (maps to Taloja; the old RIG special case
+//                                    wrongly produced "RIG/BO")
 //   "TAWS/BO/.../..."      → "TAWS"
 function rigPrefix(documentNo) {
   if (!documentNo) return null
   const parts = String(documentNo).split('/')
-  if (parts[0] === 'RIG' && parts[1]) return `RIG/${parts[1]}`
   return parts[0] || null
 }
 

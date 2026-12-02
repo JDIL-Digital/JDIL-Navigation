@@ -12,19 +12,21 @@ const SYNC_CUTOFF_DATE = '2026-07-01'
 // 1. extractRigPrefix
 // ─────────────────────────────────────────────────────────────────────────────
 /**
- * Extract the rig prefix from a BC documentNo.
+ * Extract the rig prefix from a BC documentNo — always the FIRST '/'-segment.
  *   "RD1/BO/2627/00105"  → "RD1"
  *   "RD1DD/BO/2627/..."  → "RD1DD"
- *   "RIG/TAWS/BO/..."    → "RIG/TAWS"
+ *   "RIG/BO/2627/..."    → "RIG"   (maps to Taloja via bc_rig_mapping)
  *   "TAWS/BO/..."        → "TAWS"
  *   "" / null            → null
+ * NOTE: the old "RIG" special case returned `RIG/<2nd-segment>` (e.g. "RIG/BO"),
+ * but the 2nd segment is the document TYPE ("BO"), not a rig — so every RIG/*
+ * document resolved to the unmapped prefix "RIG/BO". "RIG" alone maps to Taloja.
  * @param {string|null|undefined} documentNo
  * @returns {string|null}
  */
 function extractRigPrefix(documentNo) {
   if (!documentNo) return null
   const parts = String(documentNo).split('/')
-  if (parts[0] === 'RIG' && parts[1]) return `RIG/${parts[1]}`
   return parts[0] || null
 }
 
