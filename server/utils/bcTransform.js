@@ -12,19 +12,21 @@ const SYNC_CUTOFF_DATE = '2026-07-01'
 // 1. extractRigPrefix
 // ─────────────────────────────────────────────────────────────────────────────
 /**
- * Extract the rig prefix from a BC documentNo.
+ * Extract the rig prefix from a BC documentNo — always the FIRST '/'-segment.
  *   "RD1/BO/2627/00105"  → "RD1"
  *   "RD1DD/BO/2627/..."  → "RD1DD"
- *   "RIG/TAWS/BO/..."    → "RIG/TAWS"
+ *   "RIG/BO/2627/..."    → "RIG"   (maps to Taloja via bc_rig_mapping)
  *   "TAWS/BO/..."        → "TAWS"
  *   "" / null            → null
+ * NOTE: the old "RIG" special case returned `RIG/<2nd-segment>` (e.g. "RIG/BO"),
+ * but the 2nd segment is the document TYPE ("BO"), not a rig — so every RIG/*
+ * document resolved to the unmapped prefix "RIG/BO". "RIG" alone maps to Taloja.
  * @param {string|null|undefined} documentNo
  * @returns {string|null}
  */
 function extractRigPrefix(documentNo) {
   if (!documentNo) return null
   const parts = String(documentNo).split('/')
-  if (parts[0] === 'RIG' && parts[1]) return `RIG/${parts[1]}`
   return parts[0] || null
 }
 
@@ -327,6 +329,106 @@ function processReceiptHeaders(receiptHeaders) {
 // the tables for every PO. Pass the returned object as the `cache` arg to
 // lookupRigName / lookupBuyerCode. Shape: { rigs:[], buyers:[], aliases:[] }.
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// 10. transformStandaloneLPO  (pure)  — Phase 5: standalone LPO fetch
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * Transform a standalone LPO into bc_po_staging shape.
+ *   - Header + GRN come from the `purchaseorders` record (`po`).
+ *   - Buyer code, material descriptions and poStatus come from the per-PO
+ *     `linkedOrders` enrichment (`enrich`) — purchaseorders.buyerCode is numeric
+ *     and does NOT match the name-based bc_buyer_mapping, so we map the enriched
+ *     (name-based) BuyerCode instead.
+ *   - GRN number/date come from `po.grans` (latest by granDate).
+ *   - rig_name is resolved from the PO-number PREFIX (lookups.rigName), NOT
+ *     locationCode (which has no mapping table and points at warehouses).
+ * Standalone LPOs have no parent Blanket Order / MR, so mr_number falls back to
+ * the PO number and mr_date to the PO date (best-available proxies).
+ * @param {object} po       one record from the `purchaseorders` endpoint (+grans)
+ * @param {object} enrich   { BuyerCode, vendorNo, vendorName, Desc1, Desc2, poStatus, id }
+ * @param {{ rigName: string|null, buyerLookupResult: object }} lookups
+ * @returns {object} a bc_po_staging row (minus run/promotion bookkeeping)
+ */
+function transformStandaloneLPO(po, enrich = {}, lookups = {}) {
+  const buyerLookup = lookups.buyerLookupResult || {}
+  const grans = Array.isArray(po.grans) ? po.grans : []
+  const latestGran = grans.length
+    ? [...grans].sort((a, b) => String(b.granDate || '').localeCompare(String(a.granDate || '')))[0]
+    : null
+  const grnNumber = latestGran?.granNumber || null
+  const grnDate   = parseDate(latestGran?.granDate)
+  const hasGrn    = !!(grnNumber && grnDate)
+  const rawStatus = enrich.poStatus ?? po.status ?? null
+
+  return {
+    // MR fields — standalone LPOs have no parent BO/MR.
+    mr_number:       po.poNumber,                 // no MR exists → use the PO number
+    mr_description:  null,
+    mr_date:         parseDate(po.poDate),        // best-available date proxy
+    rig_name:        lookups.rigName ?? null,     // from PO-number prefix
+    office_location: po.locationCode ? String(po.locationCode).trim() || null : null,
+
+    // PO fields
+    po_number:              po.poNumber,
+    vendor_code:            po.vendorCode ?? enrich.vendorNo ?? null,
+    vendor_name:            po.vendorName ?? enrich.vendorName ?? null,
+    vendor_contact_person:  po.vendorContactPerson ?? null,   // staging col (v42)
+    vendor_phone:           po.vendorPhone ?? null,           // staging col (v42)
+    material_description_1: enrich.Desc1 ?? null,
+    material_description_2: enrich.Desc2 ?? null,
+    po_date:                parseDate(po.poDate),
+    po_status:              hasGrn ? 'Delivered to Rig' : mapPOStatus(rawStatus),
+    bc_po_status:           decodeBcStatus(rawStatus),
+
+    // Buyer (from the name-based enrichment code)
+    buyer_code:     buyerLookup.jdil_code ?? null,
+    buyer_code_raw: enrich.BuyerCode ?? null,
+
+    // GRN (from purchaseorders.grans)
+    grn_number: grnNumber,
+    gran_date:  grnDate,
+
+    // BC tracking
+    bc_blanket_order_id: null,                    // no parent BO
+    bc_linked_order_id:  enrich.id ?? null,
+    bc_source:           true,
+    bc_last_synced:      new Date().toISOString(),
+    bc_fetch_source:     'standalone_lpo',        // staging col (v42)
+    quantities_pending_confirmation: false,       // ordered == received for these
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 11. buildStandaloneLineItems  (pure)  — Phase 5
+// ─────────────────────────────────────────────────────────────────────────────
+/**
+ * Build staging line items from a standalone LPO's receiptLines (Level-5).
+ * FILTERS to lineType === 'Item' only — BC also returns non-item lines
+ * (terms/conditions) whose lineType is the XML-encoded blank "_x0020_".
+ * Ordered qty is not available for standalone orders, so ordered := received.
+ * @param {Array|null|undefined} receiptLines  deduped receiptLines for the PO
+ * @returns {Array<{item_code,item_description,qty_ordered,qty_received,uom,bc_line_no,bc_blanket_line_id}>}
+ */
+function buildStandaloneLineItems(receiptLines) {
+  const lines = Array.isArray(receiptLines) ? receiptLines : []
+  return lines
+    .filter(l => l && l.lineType === 'Item')
+    .map(l => {
+      const rq = Number(l.receivedQty ?? 0) || 0
+      const ln = Number(l.lineNo)
+      return {
+        item_code:          l.itemNo ?? null,
+        item_description:   l.description ?? null,
+        qty_ordered:        rq,          // ordered := received (no ordered qty in BC)
+        qty_received:       rq,
+        uom:                l.uom ?? null,
+        bc_line_no:         Number.isFinite(ln) ? ln : null,
+        bc_blanket_line_id: null,
+      }
+    })
+    .filter(li => li.item_code)   // item_code is required by staging
+}
+
 async function loadMappingCaches(supabaseAdmin) {
   const [rigs, buyers, aliases] = await Promise.all([
     supabaseAdmin.from('bc_rig_mapping').select('*').eq('active', true),
@@ -348,6 +450,8 @@ module.exports = {
   loadMappingCaches,
   transformBlanketOrder,
   transformLinkedOrder,
+  transformStandaloneLPO,
+  buildStandaloneLineItems,
   mapPOStatus,
   decodeBcStatus,
   parseDate,

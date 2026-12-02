@@ -19,7 +19,7 @@
 
 const cron = require('node-cron')
 const { supabase } = require('./supabaseAdmin')
-const { stageRig, promoteRun } = require('./bcSyncService')
+const { stageRig, promoteRun, stageRigLpos } = require('./bcSyncService')
 
 // 18 rig prefixes, iterated in order. RJSPDD/RJP/RJPDD added (see bc_rig_mapping v33).
 const RIG_PREFIXES = ['RD1', 'RD1DD', 'RV1', 'RV1DD', 'RJS', 'RJSDD', 'RJE', 'RJEDD', 'RJSUP', 'RJSUPDD', 'MLU', 'DDD', 'TAWS', 'RIG', 'RGEN', 'RJSPDD', 'RJP', 'RJPDD']
@@ -179,19 +179,47 @@ async function runFullSync(triggeredBy = 'cron', userId = null) {
             PER_RIG_TIMEOUT_MS
           )
         })
-        const s = await Promise.race([
-          stageRig({ rig_prefix: rig, fiscal_years: FISCAL_YEARS, runId, label: `run ${runId} ${rig}` }),
-          rigTimeout,
-        ])
+        // Both passes share this rig's Promise.race budget (hard 10-min cap). The
+        // BO-walk runs first (unchanged); the standalone LPO pass then uses the time
+        // that remains. A hung/failed LPO pass cannot lose the BO-walk's staged data.
+        const runRig = async () => {
+          const s = await stageRig({ rig_prefix: rig, fiscal_years: FISCAL_YEARS, runId, label: `run ${runId} ${rig}` })
+          let lpo = null
+          const remaining = PER_RIG_TIMEOUT_MS - (Date.now() - rigStart) - 15_000   // 15s buffer under the hard cap
+          if (remaining < 60_000) {
+            console.warn(`[standalone-lpo] run ${runId} rig ${rig}: skipping LPO pass — only ${Math.max(0, Math.round(remaining / 1000))}s left under per-rig cap`)
+            lpo = { skipped: true, reason: 'no_time_budget' }
+          } else {
+            try {
+              lpo = await stageRigLpos({ rig_prefix: rig, fiscal_years: FISCAL_YEARS, runId, timeBudgetMs: remaining, label: `run ${runId} ${rig}` })
+            } catch (e) {
+              console.error(`[standalone-lpo] run ${runId} rig ${rig} LPO pass FAILED: ${e.message}`)
+              lpo = { error: e.message }
+            }
+          }
+          return { s, lpo }
+        }
+        const { s, lpo } = await Promise.race([ runRig(), rigTimeout ])
+
         totalBos += s.total_bos; totalPos += s.total_pos; within += s.within; before += s.before; stagingRows += s.staging_rows
         rigResult.staging_rows = s.staging_rows
         if (s.likely_truncated) { rigResult.likely_truncated = true; rigResult.bo_count = s.bo_count; truncationWarnings.push(rig) }
+
+        // Record the standalone LPO pass outcome on the rig result.
+        if (lpo && !lpo.error && !lpo.skipped) {
+          rigResult.lpo_discovered = lpo.discovered
+          rigResult.lpo_staged = lpo.staged
+          rigResult.lpo_skipped_existing = lpo.skipped_existing
+          if (lpo.timed_out) rigResult.lpo_timed_out = true
+          stagingRows += lpo.staged || 0
+        } else if (lpo?.error) { rigResult.lpo_error = lpo.error }
+        else if (lpo?.skipped) { rigResult.lpo_skipped = true }
 
         // Promote is gated behind BC_SYNC_ENABLED. When off, stage only.
         if (!promoteEnabled) {
           rigResult.promote_skipped = true
           rigResult.promote_skip_reason = 'BC_SYNC_ENABLED=false'
-        } else if (s.staging_rows > 0) {
+        } else if (s.staging_rows > 0 || (lpo && lpo.staged > 0)) {
           const p = await promoteRun({ sync_run_id: runId, batch_size: PROMOTE_BATCH, dry_run: false, createdBy: userId || null })
           rigResult.pos_promoted = p.pos_promoted
           posPromoted += p.pos_promoted
@@ -332,4 +360,4 @@ function startStaleSweeper() {
   console.log(`[stale-sweep] started (every ${Math.round(SWEEP_INTERVAL_MS / 60_000)} min, threshold ${Math.round(STALE_RUN_MS / 60_000)} min)`)
 }
 
-module.exports = { initializeScheduler, runFullSync, getSchedulerStatus, peekLock, startStaleSweeper, sweepStaleRuns }
+module.exports = { initializeScheduler, runFullSync, getSchedulerStatus, peekLock, startStaleSweeper, sweepStaleRuns, RIG_PREFIXES, FISCAL_YEARS }

@@ -17,7 +17,10 @@
 const { getBCAccessToken } = require('./bcAuth')
 const { supabase } = require('./supabaseAdmin')
 const { previewSync } = require('./bcSyncProcessor')
-const { isWithinSyncRange } = require('./bcTransform')
+const {
+  isWithinSyncRange, extractRigPrefix, lookupRigName, lookupBuyerCode,
+  loadMappingCaches, transformStandaloneLPO, buildStandaloneLineItems,
+} = require('./bcTransform')
 const rateLimiter = require('./bcRateLimiter')
 const { withRetry } = require('./bcRetry')
 
@@ -27,6 +30,12 @@ const { withRetry } = require('./bcRetry')
 const BO_FETCH_TOP     = 100
 const BO_MAX_PAGES     = 10         // safety cap → up to 1,000 BOs per rig
 const BO_PAGE_DELAY_MS = 500        // delay between pages
+
+// Phase 5 — standalone LPO fetch via the `purchaseorders` master (clean, one row
+// per PO, FY-filterable). linkedOrders is used ONLY for per-PO enrichment.
+const LPO_FETCH_TOP     = 100
+const LPO_MAX_PAGES     = 80         // purchaseorders is unique per PO; FY-scoped ≈ a few pages/rig
+const LPO_PAGE_DELAY_MS = 400
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -216,6 +225,235 @@ async function stageRig({ rig_prefix, fiscal_years, runId, label }) {
   }
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// Phase 5 — Standalone LPO fetch (purchaseorders discovery + linkedOrders enrich)
+// ════════════════════════════════════════════════════════════════════════════
+
+// companies(...) base for the Procurement API (shared by the LPO endpoints).
+function coBase() {
+  const { BC_TENANT_ID, BC_ENVIRONMENT, BC_COMPANY_ID } = process.env
+  if (!BC_TENANT_ID || !BC_ENVIRONMENT || !BC_COMPANY_ID) {
+    throw Object.assign(new Error('BC data-fetch not configured in .env'), {
+      hint: 'Set BC_TENANT_ID, BC_ENVIRONMENT and BC_COMPANY_ID in server/.env, then restart.',
+    })
+  }
+  return `https://api.businesscentral.dynamics.com/v2.0/${encodeURIComponent(BC_TENANT_ID)}/${encodeURIComponent(BC_ENVIRONMENT)}/api/TCPL/Procurement/v2.0/companies(${BC_COMPANY_ID})`
+}
+
+// Rate-limited + retried GET (same wrapping as fetchBlanketOrders). Never logs token.
+async function rlFetchJson(url, access_token) {
+  await rateLimiter.acquire()
+  let r
+  try {
+    r = await withRetry(() => fetch(url, { headers: { Authorization: `Bearer ${access_token}`, Accept: 'application/json' } }), { maxAttempts: 3 })
+  } finally {
+    rateLimiter.release()
+  }
+  const text = await r.text()
+  let data = null
+  try { data = JSON.parse(text) } catch { /* non-JSON */ }
+  if (!r.ok) throw Object.assign(new Error(data?.error?.message || `BC API returned HTTP ${r.status}`), { hint: 'Check BC config / app permissions.' })
+  return data
+}
+
+// Sanitize a rig prefix / fiscal year for safe inclusion in an OData literal.
+const sanitizePrefix = p => String(p || '').trim().replace(/[^A-Za-z0-9]/g, '')
+const sanitizeFy     = f => String(f || '').trim().replace(/[^0-9]/g, '')
+
+/**
+ * Fetch standalone LPO headers for a rig from the `purchaseorders` master,
+ * filtered by fiscal year(s) on the poNumber prefix, expanding `grans` for GRN.
+ * Returns deduped-by-poNumber header records (BC returns one row per PO already).
+ * @param {{ rig_prefix:string, fiscal_years:string[] }} opts
+ * @returns {Promise<{ value:Array, count:number, likely_truncated:boolean }>}
+ */
+async function fetchStandaloneLPOs({ rig_prefix, fiscal_years }) {
+  const prefix = sanitizePrefix(rig_prefix)
+  const fys = (fiscal_years || []).map(sanitizeFy).filter(Boolean)
+  if (!prefix) return { value: [], count: 0, likely_truncated: false }
+  const { access_token } = await getBCAccessToken()
+
+  // One clause per fiscal year: startswith(poNumber,'<prefix>/LPO/<fy>')
+  const clauses = (fys.length ? fys : ['']).map(fy =>
+    fy ? `startswith(poNumber,'${prefix}/LPO/${fy}')` : `startswith(poNumber,'${prefix}/LPO/')`)
+  const filter = `&$filter=${clauses.join(' or ')}`
+  const expand = '$expand=grans'
+
+  const byPo = new Map()
+  let hitCap = false
+  for (let page = 1; page <= LPO_MAX_PAGES; page++) {
+    const skip = (page - 1) * LPO_FETCH_TOP
+    const url = `${coBase()}/purchaseorders?$top=${LPO_FETCH_TOP}&$skip=${skip}&$orderby=poNumber&${expand}${filter}`
+    const data = await rlFetchJson(url, access_token)
+    const rows = Array.isArray(data?.value) ? data.value : []
+    for (const r of rows) if (r.poNumber && !byPo.has(r.poNumber)) byPo.set(r.poNumber, r)
+    if (rows.length < LPO_FETCH_TOP) break
+    if (page >= LPO_MAX_PAGES) { hitCap = true; break }
+    await new Promise(res => setTimeout(res, LPO_PAGE_DELAY_MS))
+  }
+  return { value: [...byPo.values()], count: byPo.size, likely_truncated: hitCap }
+}
+
+/**
+ * Enrich ONE standalone LPO via linkedOrders: header fields (BuyerCode, vendorNo,
+ * Desc1/2, poStatus) + Item-only receipt lines (with received quantities).
+ * linkedOrders is link-duplicated, so we dedupe receiptLines by id across rows.
+ * @param {string} poNumber
+ * @param {string} access_token
+ * @returns {Promise<{ found:boolean, BuyerCode, vendorNo, vendorName, Desc1, Desc2, poStatus, id, receiptLines:Array }>}
+ */
+async function enrichLpo(poNumber, access_token) {
+  const url = `${coBase()}/linkedOrders?$filter=documentNo eq '${poNumber}'&$expand=receiptHeaders($expand=receiptLines)`
+  const data = await rlFetchJson(url, access_token)
+  const rows = Array.isArray(data?.value) ? data.value : []
+  if (!rows.length) return { found: false, receiptLines: [] }
+  const head = rows[0]
+  const linesById = new Map()
+  for (const row of rows) {
+    for (const h of (Array.isArray(row.receiptHeaders) ? row.receiptHeaders : [])) {
+      for (const l of (Array.isArray(h.receiptLines) ? h.receiptLines : [])) {
+        const key = l.id || `${l.itemNo}|${l.lineNo}|${l.receivedQty}`
+        if (!linesById.has(key)) linesById.set(key, l)
+      }
+    }
+  }
+  return {
+    found:      true,
+    BuyerCode:  head.BuyerCode ?? null,
+    vendorNo:   head.vendorNo ?? null,
+    vendorName: head.vendorName ?? null,
+    Desc1:      head.Desc1 ?? null,
+    Desc2:      head.Desc2 ?? null,
+    poStatus:   head.poStatus ?? null,
+    id:         head.id ?? null,
+    receiptLines: [...linesById.values()],
+  }
+}
+
+/**
+ * Stage one rig's standalone LPOs under an existing run id. Runs AFTER the
+ * BO-walk; dedupes against this run's staging AND existing po_orders, so only
+ * genuinely-missing LPOs are staged. Bounded by timeBudgetMs (soft cap — stops
+ * cleanly, the caller's per-rig Promise.race is the hard backstop).
+ * @param {{ rig_prefix:string, fiscal_years:string[], runId:string, timeBudgetMs?:number, label?:string, cache?:object }} opts
+ */
+async function stageRigLpos({ rig_prefix, fiscal_years, runId, timeBudgetMs = 5 * 60_000, label, cache = null }) {
+  const started = Date.now()
+  const deadline = started + timeBudgetMs
+  const tag = rig_prefix || '(none)'
+  const { access_token } = await getBCAccessToken()
+  const mappingCache = cache || await loadMappingCaches(supabase)
+
+  // 1. Discover headers from purchaseorders.
+  const { value: headers, count, likely_truncated } = await fetchStandaloneLPOs({ rig_prefix, fiscal_years })
+  console.log(`[standalone-lpo] Fetched ${count} POs from purchaseorders for rig ${tag}${label ? ` (${label})` : ''}`)
+  if (!count) return { discovered: 0, skipped_existing: 0, staged: 0, line_items: 0, enriched: 0, timed_out: false, likely_truncated }
+
+  const poNumbers = headers.map(h => h.poNumber)
+
+  // 2. Build the skip set: already in po_orders, or already staged this run.
+  const skip = new Set()
+  for (let i = 0; i < poNumbers.length; i += 300) {
+    const chunk = poNumbers.slice(i, i + 300)
+    const [{ data: inPo }, { data: inStaging }] = await Promise.all([
+      supabase.from('po_orders').select('po_number').in('po_number', chunk),
+      supabase.from('bc_po_staging').select('po_number').eq('sync_run_id', runId).in('po_number', chunk),
+    ])
+    for (const r of inPo || []) skip.add(r.po_number)
+    for (const r of inStaging || []) skip.add(r.po_number)
+  }
+  const todo = headers.filter(h => !skip.has(h.poNumber))
+  console.log(`[standalone-lpo] Skipped ${count - todo.length} POs already captured via BO-walk / existing for rig ${tag}`)
+
+  // 3. Enrich + transform the genuinely-new LPOs (within the time budget).
+  const poRecords = []
+  let enriched = 0, timed_out = false, filteredNonItemTotal = 0
+  for (const po of todo) {
+    if (Date.now() > deadline) { timed_out = true; console.warn(`[standalone-lpo] Time budget reached for rig ${tag} — staged ${poRecords.length}/${todo.length} new POs`); break }
+
+    let enrich = { found: false, receiptLines: [] }
+    try {
+      console.log(`[standalone-lpo] Enriching PO ${po.poNumber} with linkedOrders`)
+      enrich = await enrichLpo(po.poNumber, access_token)
+      if (enrich.found) enriched++
+    } catch (e) {
+      console.warn(`[standalone-lpo] Enrichment failed for PO ${po.poNumber}: ${e.message} — staging header-only`)
+    }
+
+    const rigPrefixVal = extractRigPrefix(po.poNumber)
+    const rigLookup = await lookupRigName(rigPrefixVal, supabase, mappingCache)
+    const buyerLookup = enrich.BuyerCode ? await lookupBuyerCode(enrich.BuyerCode, supabase, mappingCache) : { jdil_code: null, matched: false, needs_manual_review: true }
+
+    const row = transformStandaloneLPO(po, enrich, { rigName: rigLookup.rig_name, buyerLookupResult: buyerLookup })
+
+    const allLines = Array.isArray(enrich.receiptLines) ? enrich.receiptLines : []
+    const lineItems = buildStandaloneLineItems(allLines)
+    const nonItem = allLines.length - lineItems.length
+    if (nonItem > 0) { filteredNonItemTotal += nonItem; console.log(`[standalone-lpo] Filtered ${nonItem} non-Item lines from PO ${po.poNumber}`) }
+
+    const warnings = []
+    if (!rigLookup.matched) warnings.push(`unknown rig: ${rigPrefixVal || '(none)'}`)
+    if (buyerLookup.needs_manual_review) warnings.push(`buyer not assigned - needs manual review${buyerLookup.bc_value ? ` (${buyerLookup.bc_value})` : ''}`)
+
+    poRecords.push({
+      row: {
+        ...row,
+        sync_run_id: runId,
+        sync_action: 'INSERT',
+        promotion_status: 'pending',
+        processed_warnings: warnings.length ? warnings : null,
+      },
+      lineItems,
+    })
+  }
+
+  if (!poRecords.length) return { discovered: count, skipped_existing: count - todo.length, staged: 0, line_items: 0, enriched, timed_out, likely_truncated }
+
+  // 4. Insert staging rows + their line items (same chunked pattern as stageRig).
+  let lineItemsStaged = 0
+  for (let i = 0; i < poRecords.length; i += 500) {
+    const chunk = poRecords.slice(i, i + 500)
+    const { data: inserted, error: insErr } = await supabase
+      .from('bc_po_staging').insert(chunk.map(rec => rec.row)).select('id')
+    if (insErr) throw new Error(`Standalone LPO staging insert failed: ${insErr.message}`)
+
+    const liRows = []
+    inserted.forEach((ins, idx) => {
+      const rec = chunk[idx]
+      for (const li of rec.lineItems) {
+        liRows.push({
+          bc_staging_id:      ins.id,
+          po_number:          rec.row.po_number,
+          bc_line_no:         li.bc_line_no,
+          item_code:          li.item_code,
+          item_description:   li.item_description ?? null,
+          qty_ordered:        li.qty_ordered ?? null,
+          qty_received:       li.qty_received ?? 0,
+          uom:                li.uom ?? null,
+          bc_blanket_line_id: li.bc_blanket_line_id ?? null,
+        })
+      }
+    })
+    for (let j = 0; j < liRows.length; j += 500) {
+      const { error: liErr } = await supabase.from('bc_po_line_items_staging').insert(liRows.slice(j, j + 500))
+      if (liErr) throw new Error(`Standalone LPO line item insert failed: ${liErr.message}`)
+    }
+    lineItemsStaged += liRows.length
+  }
+
+  console.log(`[standalone-lpo] Staged ${poRecords.length} new standalone POs for rig ${tag} (${lineItemsStaged} line items, ${enriched} enriched${timed_out ? ', TIME-LIMITED' : ''})`)
+  return {
+    discovered: count,
+    skipped_existing: count - todo.length,
+    staged: poRecords.length,
+    line_items: lineItemsStaged,
+    enriched,
+    non_item_lines_filtered: filteredNonItemTotal,
+    timed_out,
+    likely_truncated,
+  }
+}
+
 // ── Promote a run's pending INSERT staging rows into po_orders ──────────────────
 /**
  * @param {{ sync_run_id: string, batch_size?: number, dry_run?: boolean, createdBy?: string|null }} opts
@@ -226,6 +464,38 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
   const bs = Math.min(Math.max(parseInt(batch_size, 10) || 10, 1), 1000)
   const now = () => new Date().toISOString()
   const dateOrNull = v => (v ? String(v) : null)
+
+  // ── Vendor master auto-linking (CREATE-only; NEVER updates an existing vendor) ──
+  // Matches by name (vendors has no code column). Loaded once per promote call and
+  // kept current in memory. Applies to BOTH the BO-walk and standalone paths since
+  // both flow through here. contact_person/phone are only present for standalone
+  // LPOs (carried on staging via v42); BO-walk vendors are created with name only.
+  const normName = n => (n == null ? '' : String(n).trim().toLowerCase())
+  let _vendorCache = null
+  async function vendorMap() {
+    if (_vendorCache) return _vendorCache
+    _vendorCache = new Map()
+    const { data } = await supabase.from('vendors').select('id, name')
+    for (const v of data || []) { const k = normName(v.name); if (k && !_vendorCache.has(k)) _vendorCache.set(k, v.id) }
+    return _vendorCache
+  }
+  async function resolveVendorId(name, contact, phone) {
+    const key = normName(name)
+    if (!key) return { id: null, created: false }
+    const cache = await vendorMap()
+    if (cache.has(key)) return { id: cache.get(key), created: false }   // link only — never touch existing data
+    const { data, error } = await supabase.from('vendors')
+      .insert({ name: String(name).trim(), contact_person: contact || null, phone: phone || null, is_active: true })
+      .select('id').single()
+    if (error) {
+      const { data: again } = await supabase.from('vendors').select('id').ilike('name', String(name).trim()).limit(1)
+      const id = again?.[0]?.id || null
+      if (id) cache.set(key, id)
+      return { id, created: false }
+    }
+    cache.set(key, data.id)
+    return { id: data.id, created: true }
+  }
 
   const { data: staging, error } = await supabase
     .from('bc_po_staging').select('*')
@@ -299,7 +569,7 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
       // and logistics dates stay untouched; bc_source stays true throughout.
       {
         const { data: curRows } = await supabase.from('po_orders')
-          .select('bc_source, status, grn_number, delivered_to_rig_date, other_remarks, material_description_1, material_description_2')
+          .select('bc_source, status, grn_number, delivered_to_rig_date, other_remarks, material_description_1, material_description_2, vendor_id')
           .eq('id', poId).limit(1)
         const cur = curRows?.[0] || {}
         const isEmpty = v => v == null || String(v).trim() === ''
@@ -310,6 +580,12 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
         const patch = { bc_last_synced: now() }
         for (const k of ['material_description_1', 'material_description_2']) {
           if (isEmpty(cur[k]) && !isEmpty(s[k])) patch[k] = s[k]
+        }
+        // Vendor master auto-link — only when the PO has no vendor_id yet (never
+        // overwrites an existing link; never updates the vendor master row itself).
+        if (isEmpty(cur.vendor_id) && !isEmpty(s.vendor_name)) {
+          const vend = await resolveVendorId(s.vendor_name, s.vendor_contact_person, s.vendor_phone)
+          if (vend.id) { patch.vendor_id = vend.id; console.log(`[vendor-link] Linked existing PO ${s.po_number} to vendor ${vend.id}${vend.created ? ' (created)' : ''}`) }
         }
         await supabase.from('po_orders').update(patch).eq('id', poId)
 
@@ -440,16 +716,21 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
       continue
     }
 
-    // 1. Insert the PO.
+    // 1. Insert the PO. Auto-link the vendor (create if new; never update existing).
+    const vend = await resolveVendorId(s.vendor_name, s.vendor_contact_person, s.vendor_phone)
+    if (vend.id) console.log(vend.created
+      ? `[vendor-link] Created new vendor from BC data for PO ${s.po_number} (id ${vend.id})`
+      : `[vendor-link] Linked PO ${s.po_number} to existing vendor ${vend.id}`)
     const poRow = {
       mr_number: s.mr_number, po_number: s.po_number, mr_description: s.mr_description,
       mr_date: dateOrNull(s.mr_date), rig_name: s.rig_name, office_location: s.office_location,
-      vendor_code: s.vendor_code, vendor_name: s.vendor_name,
+      vendor_code: s.vendor_code, vendor_name: s.vendor_name, vendor_id: vend.id,
       material_description_1: s.material_description_1, material_description_2: s.material_description_2,
       po_date: dateOrNull(s.po_date), status: s.po_status, bc_po_status: s.bc_po_status, buyer_code: s.buyer_code,
       grn_number: s.grn_number, delivered_to_rig_date: dateOrNull(s.gran_date),
       quantities_pending_confirmation: s.quantities_pending_confirmation,
       bc_blanket_order_id: s.bc_blanket_order_id, bc_linked_order_id: s.bc_linked_order_id,
+      bc_fetch_source: s.bc_fetch_source ?? null,
       bc_source: true, bc_last_synced: now(), created_by: createdBy, updated_at: now(),
     }
     const { data: newPo, error: poErr } = await supabase.from('po_orders').insert(poRow).select('id').single()
@@ -519,4 +800,4 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
   }
 }
 
-module.exports = { stageRig, promoteRun }
+module.exports = { stageRig, promoteRun, fetchStandaloneLPOs, enrichLpo, stageRigLpos }
