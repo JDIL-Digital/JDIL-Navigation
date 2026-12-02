@@ -3,8 +3,8 @@ const { requireAuth } = require('../middleware/authMiddleware')
 const { getBCAccessToken } = require('../utils/bcAuth')
 const { supabase } = require('../utils/supabaseAdmin')
 const { previewSync } = require('../utils/bcSyncProcessor')
-const { stageRig, promoteRun } = require('../utils/bcSyncService')
-const { getSchedulerStatus, runFullSync, peekLock } = require('../utils/bcCronScheduler')
+const { stageRig, promoteRun, stageRigLpos, fetchStandaloneLPOs } = require('../utils/bcSyncService')
+const { getSchedulerStatus, runFullSync, peekLock, RIG_PREFIXES } = require('../utils/bcCronScheduler')
 const rateLimiter = require('../utils/bcRateLimiter')
 const { withRetry } = require('../utils/bcRetry')
 
@@ -774,6 +774,100 @@ router.get('/rate-limiter-test', async (_req, res) => {
   } catch (e) {
     res.status(500).json({ success: false, error: e.message })
   }
+})
+
+// ─── POST /api/admin/bc-integration/backfill-standalone ───────────────────────
+//   ?rig_prefix=<optional, default ALL>&fiscal_years=2627,2728&dry_run=true|false
+// Phase 5 — discovers standalone LPOs (purchaseorders master) that never came
+// through the BO-walk and stages (+ promotes) the missing ones.
+//   • dry_run=true  → SYNCHRONOUS, READ-ONLY. Returns discovered/missing counts
+//                     per rig plus a small sample. No writes.
+//   • dry_run=false → ASYNC (202 + poll /sync-runs/:id). Gated by BC_SYNC_ENABLED.
+router.post('/backfill-standalone', async (req, res) => {
+  const rigParam = String(req.query.rig_prefix || '').trim().replace(/[^A-Za-z0-9]/g, '')
+  const fiscal_years = String(req.query.fiscal_years || '2627,2728')
+    .split(',').map(s => s.trim().replace(/[^0-9]/g, '')).filter(Boolean)
+  const dry_run = req.query.dry_run === 'true'
+  const rigs = rigParam ? [rigParam] : RIG_PREFIXES
+
+  // ── DRY RUN — read-only discovery (no writes) ───────────────────────────────
+  if (dry_run) {
+    try {
+      const results = []
+      let total_discovered = 0, total_missing = 0
+      for (const rig of rigs) {
+        const { value, count, likely_truncated } = await fetchStandaloneLPOs({ rig_prefix: rig, fiscal_years })
+        const poNumbers = value.map(v => v.poNumber)
+        const existing = new Set()
+        for (let i = 0; i < poNumbers.length; i += 300) {
+          const { data } = await supabase.from('po_orders').select('po_number').in('po_number', poNumbers.slice(i, i + 300))
+          for (const r of data || []) existing.add(r.po_number)
+        }
+        const missing = value.filter(v => !existing.has(v.poNumber))
+        total_discovered += count; total_missing += missing.length
+        results.push({
+          rig, discovered: count, already_in_po_orders: existing.size, missing: missing.length, likely_truncated,
+          sample: missing.slice(0, 20).map(v => ({
+            po_number: v.poNumber, po_date: v.poDate, vendor_name: v.vendorName,
+            status: v.status, grn_number: v.grans?.[0]?.granNumber || null,
+          })),
+        })
+      }
+      return res.json({ dry_run: true, rig_filter: rigParam || 'ALL', fiscal_years, total_discovered, total_missing, results })
+    } catch (e) {
+      console.error('[backfill-standalone] dry-run FAILED:', e.message)
+      return res.status(500).json({ success: false, error: e.message, hint: e.hint || 'Check BC credentials and configuration in server/.env.' })
+    }
+  }
+
+  // ── REAL backfill — gated + async ───────────────────────────────────────────
+  if (process.env.BC_SYNC_ENABLED !== 'true') {
+    return res.status(403).json({
+      success: false, error: 'BC sync is disabled',
+      message: 'Backfill requires BC_SYNC_ENABLED=true in server environment',
+      hint: 'Safety gate — set BC_SYNC_ENABLED=true in server/.env and restart. Dry runs are always allowed.',
+    })
+  }
+
+  const { data: run, error: runErr } = await supabase.from('bc_sync_runs')
+    .insert({ triggered_by: req.user.id, trigger_source: 'manual-backfill-lpo', rig_filter: rigParam || 'ALL', fiscal_years: fiscal_years.join(','), status: 'running' })
+    .select().single()
+  if (runErr) return res.status(500).json({ success: false, error: `Could not create backfill run: ${runErr.message}` })
+  const runId = run.id
+  const started = Date.now()
+
+  ;(async () => {
+    let discovered = 0, staged = 0, promoted = 0, skipped = 0
+    const perRig = []
+    for (const rig of rigs) {
+      try {
+        const lpo = await stageRigLpos({ rig_prefix: rig, fiscal_years, runId, timeBudgetMs: 30 * 60_000, label: `backfill ${runId} ${rig}` })
+        discovered += lpo.discovered || 0; staged += lpo.staged || 0; skipped += lpo.skipped_existing || 0
+        if (lpo.staged > 0) {
+          const p = await promoteRun({ sync_run_id: runId, batch_size: 1000, dry_run: false, createdBy: req.user.id })
+          promoted += p.pos_promoted || 0
+        }
+        perRig.push({ rig, discovered: lpo.discovered, staged: lpo.staged, skipped_existing: lpo.skipped_existing, enriched: lpo.enriched })
+      } catch (e) {
+        console.error(`[backfill-standalone] run ${runId} rig ${rig} FAILED: ${e.message}`)
+        perRig.push({ rig, error: e.message })
+      }
+    }
+    await supabase.from('bc_sync_runs').update({
+      status: 'success', completed_at: new Date().toISOString(),
+      staging_rows_inserted: staged, pos_promoted: promoted,
+      rig_results: perRig, processing_time_ms: Date.now() - started,
+    }).eq('id', runId)
+    console.log(`[backfill-standalone] run ${runId} done — discovered ${discovered}, staged ${staged}, promoted ${promoted}, skipped ${skipped}`)
+  })().catch(async e => {
+    console.error(`[backfill-standalone] run ${runId} FAILED:`, e.message)
+    await supabase.from('bc_sync_runs').update({ status: 'failed', completed_at: new Date().toISOString(), error_message: e.message, processing_time_ms: Date.now() - started }).eq('id', runId)
+  })
+
+  res.status(202).json({
+    accepted: true, sync_run_id: runId, status: 'queued', rig_filter: rigParam || 'ALL',
+    message: `Standalone LPO backfill started for ${rigParam || 'all rigs'}. Poll /sync-runs/${runId} for progress.`,
+  })
 })
 
 module.exports = router

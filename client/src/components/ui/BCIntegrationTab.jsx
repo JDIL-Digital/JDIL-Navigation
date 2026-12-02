@@ -2503,7 +2503,145 @@ function SyncHistorySub({ onViewStaging, initialExpandRunId = '' }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 //  MAIN — BC INTEGRATION TAB
 // ═══════════════════════════════════════════════════════════════════════════════
-const SUB_TABS = ['Rig Mapping', 'Buyer Mapping', 'Buyer Aliases', 'Data Quality Alerts', 'Staging Rows', '⏱ Sync History']
+// ── Standalone LPO Backfill (Phase 5) ──────────────────────────────────────────
+const LPO_RIGS = ['RD1','RD1DD','RV1','RV1DD','RJS','RJSDD','RJE','RJEDD','RJSUP','RJSUPDD','MLU','DDD','TAWS','RIG','RGEN','RJSPDD','RJP','RJPDD']
+
+function StandaloneLpoBackfillSub() {
+  const [rig, setRig] = useState('MLU')
+  const [fy, setFy] = useState('2627,2728')
+  const [dryStatus, setDryStatus] = useState('idle')   // idle | loading | success | error
+  const [dryResult, setDryResult] = useState(null)
+  const [error, setError] = useState(null)
+  const [execStatus, setExecStatus] = useState('idle')  // idle | running | done | error
+  const [execRun, setExecRun] = useState(null)
+
+  const qstr = () => `?rig_prefix=${encodeURIComponent(rig === 'ALL' ? '' : rig)}&fiscal_years=${encodeURIComponent(fy)}`
+
+  const runDry = async () => {
+    setDryStatus('loading'); setError(null); setDryResult(null)
+    try {
+      const r = await biApi(`/backfill-standalone${qstr()}&dry_run=true`, 'POST')
+      setDryResult(r); setDryStatus('success')
+    } catch (e) { setError(e); setDryStatus('error') }
+  }
+
+  const runExec = async () => {
+    if (!window.confirm(`Execute standalone LPO backfill for ${rig} (FY ${fy})?\n\nThis stages and promotes MISSING LPOs into po_orders. Existing POs are not duplicated.`)) return
+    setExecStatus('running'); setError(null); setExecRun(null)
+    try {
+      const r = await biApi(`/backfill-standalone${qstr()}&dry_run=false`, 'POST')
+      const id = r.sync_run_id
+      setExecRun({ id, status: 'running' })
+      let tries = 0
+      const poll = async () => {
+        tries++
+        try {
+          const run = await biApi(`/sync-runs/${id}`)
+          setExecRun(run)
+          if (run.status === 'running' && tries < 1200) { setTimeout(poll, 3000); return }
+          setExecStatus(run.status === 'failed' ? 'error' : 'done')
+        } catch (e) { setError(e); setExecStatus('error') }
+      }
+      poll()
+    } catch (e) { setError(e); setExecStatus('error') }
+  }
+
+  const busy = dryStatus === 'loading' || execStatus === 'running'
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
+        <h3 className="font-semibold text-gray-800 dark:text-gray-100 mb-1">Standalone LPO Backfill</h3>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+          Recovers LPOs that exist in BC but never came through the blanket-order sync (fetched from the
+          <code className="mx-1 px-1 rounded bg-gray-100 dark:bg-gray-800">purchaseorders</code> master, enriched with received line items).
+          Run a dry run first — it only reads from BC and counts what is missing.
+        </p>
+
+        <div className="flex flex-wrap items-end gap-3 mb-4">
+          <label className="text-sm">
+            <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Rig</span>
+            <select value={rig} onChange={e => setRig(e.target.value)} disabled={busy}
+              className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 rounded-md px-2.5 py-1.5 text-sm">
+              <option value="ALL">ALL rigs</option>
+              {LPO_RIGS.map(r => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Fiscal year(s)</span>
+            <input value={fy} onChange={e => setFy(e.target.value)} disabled={busy} placeholder="2627,2728"
+              className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 rounded-md px-2.5 py-1.5 text-sm w-32" />
+          </label>
+          <button onClick={runDry} disabled={busy}
+            className="bg-jdil-green hover:brightness-110 disabled:opacity-50 text-white text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
+            {dryStatus === 'loading' && <Spinner />} Dry Run Discovery
+          </button>
+          <button onClick={runExec} disabled={busy || !dryResult}
+            title={!dryResult ? 'Run a dry run first' : 'Stage + promote the missing LPOs'}
+            className="border border-jdil-green text-jdil-green hover:bg-jdil-green/10 disabled:opacity-50 text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
+            {execStatus === 'running' && <Spinner />} Execute Backfill
+          </button>
+        </div>
+
+        {error && <ErrorBanner error={error} onRetry={dryStatus === 'error' ? runDry : undefined} />}
+
+        {/* Dry-run results */}
+        {dryResult && (
+          <div className="mt-2">
+            <div className="flex flex-wrap gap-3 mb-3">
+              <StatCard label="Discovered in BC" value={dryResult.total_discovered} color="gray" />
+              <StatCard label="Missing (will backfill)" value={dryResult.total_missing} color="orange" />
+              <StatCard label="Rig filter" value={dryResult.rig_filter} color="gray" />
+            </div>
+            <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-lg">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400 text-left">
+                    <th className="py-2 px-3 font-medium">Rig</th>
+                    <th className="py-2 px-3 font-medium text-right">Discovered</th>
+                    <th className="py-2 px-3 font-medium text-right">Already in app</th>
+                    <th className="py-2 px-3 font-medium text-right">Missing</th>
+                    <th className="py-2 px-3 font-medium">Sample missing PO numbers</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(dryResult.results || []).map(r => (
+                    <tr key={r.rig} className="border-b border-gray-100 dark:border-gray-800">
+                      <td className="py-2 px-3 font-medium">{r.rig}{r.likely_truncated && <span className="ml-1 text-amber-600" title="Hit the page cap — may be more">⚠</span>}</td>
+                      <td className="py-2 px-3 text-right">{r.discovered}</td>
+                      <td className="py-2 px-3 text-right text-gray-500">{r.already_in_po_orders}</td>
+                      <td className="py-2 px-3 text-right font-semibold text-amber-600">{r.missing}</td>
+                      <td className="py-2 px-3 text-xs text-gray-500 dark:text-gray-400">{(r.sample || []).map(s => s.po_number).slice(0, 5).join(', ')}{(r.sample || []).length > 5 ? ' …' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Execute progress / result */}
+        {execRun && (
+          <div className="mt-4 text-sm bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+            <div className="flex items-center gap-2 mb-2">
+              <span className="font-medium">Backfill run:</span>
+              <RunBadge status={execRun.status} />
+              {execStatus === 'running' && <Spinner />}
+            </div>
+            {typeof execRun.staging_rows_inserted === 'number' && (
+              <div className="text-xs text-gray-600 dark:text-gray-300">
+                Staged {execRun.staging_rows_inserted} · Promoted {execRun.pos_promoted ?? 0}
+              </div>
+            )}
+            {execRun.error_message && <div className="text-xs text-red-600 mt-1">{execRun.error_message}</div>}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const SUB_TABS = ['Rig Mapping', 'Buyer Mapping', 'Buyer Aliases', 'Data Quality Alerts', 'Staging Rows', '⏱ Sync History', 'Standalone LPO Backfill']
 
 export default function BCIntegrationTab() {
   const [sub, setSub] = useState(0)
@@ -2549,6 +2687,7 @@ export default function BCIntegrationTab() {
       {sub === 3 && <AlertsSub />}
       {sub === 4 && <StagingRowsSub initialRunId={stagingRunId} />}
       {sub === 5 && <SyncHistorySub onViewStaging={id => { setStagingRunId(id); setSub(4) }} initialExpandRunId={historyExpandId} />}
+      {sub === 6 && <StandaloneLpoBackfillSub />}
     </div>
   )
 }
