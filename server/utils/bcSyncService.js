@@ -465,6 +465,38 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
   const now = () => new Date().toISOString()
   const dateOrNull = v => (v ? String(v) : null)
 
+  // ── Vendor master auto-linking (CREATE-only; NEVER updates an existing vendor) ──
+  // Matches by name (vendors has no code column). Loaded once per promote call and
+  // kept current in memory. Applies to BOTH the BO-walk and standalone paths since
+  // both flow through here. contact_person/phone are only present for standalone
+  // LPOs (carried on staging via v42); BO-walk vendors are created with name only.
+  const normName = n => (n == null ? '' : String(n).trim().toLowerCase())
+  let _vendorCache = null
+  async function vendorMap() {
+    if (_vendorCache) return _vendorCache
+    _vendorCache = new Map()
+    const { data } = await supabase.from('vendors').select('id, name')
+    for (const v of data || []) { const k = normName(v.name); if (k && !_vendorCache.has(k)) _vendorCache.set(k, v.id) }
+    return _vendorCache
+  }
+  async function resolveVendorId(name, contact, phone) {
+    const key = normName(name)
+    if (!key) return { id: null, created: false }
+    const cache = await vendorMap()
+    if (cache.has(key)) return { id: cache.get(key), created: false }   // link only — never touch existing data
+    const { data, error } = await supabase.from('vendors')
+      .insert({ name: String(name).trim(), contact_person: contact || null, phone: phone || null, is_active: true })
+      .select('id').single()
+    if (error) {
+      const { data: again } = await supabase.from('vendors').select('id').ilike('name', String(name).trim()).limit(1)
+      const id = again?.[0]?.id || null
+      if (id) cache.set(key, id)
+      return { id, created: false }
+    }
+    cache.set(key, data.id)
+    return { id: data.id, created: true }
+  }
+
   const { data: staging, error } = await supabase
     .from('bc_po_staging').select('*')
     .eq('sync_run_id', sync_run_id).eq('promotion_status', 'pending').eq('sync_action', 'INSERT')
@@ -537,7 +569,7 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
       // and logistics dates stay untouched; bc_source stays true throughout.
       {
         const { data: curRows } = await supabase.from('po_orders')
-          .select('bc_source, status, grn_number, delivered_to_rig_date, other_remarks, material_description_1, material_description_2')
+          .select('bc_source, status, grn_number, delivered_to_rig_date, other_remarks, material_description_1, material_description_2, vendor_id')
           .eq('id', poId).limit(1)
         const cur = curRows?.[0] || {}
         const isEmpty = v => v == null || String(v).trim() === ''
@@ -548,6 +580,12 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
         const patch = { bc_last_synced: now() }
         for (const k of ['material_description_1', 'material_description_2']) {
           if (isEmpty(cur[k]) && !isEmpty(s[k])) patch[k] = s[k]
+        }
+        // Vendor master auto-link — only when the PO has no vendor_id yet (never
+        // overwrites an existing link; never updates the vendor master row itself).
+        if (isEmpty(cur.vendor_id) && !isEmpty(s.vendor_name)) {
+          const vend = await resolveVendorId(s.vendor_name, s.vendor_contact_person, s.vendor_phone)
+          if (vend.id) { patch.vendor_id = vend.id; console.log(`[vendor-link] Linked existing PO ${s.po_number} to vendor ${vend.id}${vend.created ? ' (created)' : ''}`) }
         }
         await supabase.from('po_orders').update(patch).eq('id', poId)
 
@@ -678,11 +716,15 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
       continue
     }
 
-    // 1. Insert the PO.
+    // 1. Insert the PO. Auto-link the vendor (create if new; never update existing).
+    const vend = await resolveVendorId(s.vendor_name, s.vendor_contact_person, s.vendor_phone)
+    if (vend.id) console.log(vend.created
+      ? `[vendor-link] Created new vendor from BC data for PO ${s.po_number} (id ${vend.id})`
+      : `[vendor-link] Linked PO ${s.po_number} to existing vendor ${vend.id}`)
     const poRow = {
       mr_number: s.mr_number, po_number: s.po_number, mr_description: s.mr_description,
       mr_date: dateOrNull(s.mr_date), rig_name: s.rig_name, office_location: s.office_location,
-      vendor_code: s.vendor_code, vendor_name: s.vendor_name,
+      vendor_code: s.vendor_code, vendor_name: s.vendor_name, vendor_id: vend.id,
       material_description_1: s.material_description_1, material_description_2: s.material_description_2,
       po_date: dateOrNull(s.po_date), status: s.po_status, bc_po_status: s.bc_po_status, buyer_code: s.buyer_code,
       grn_number: s.grn_number, delivered_to_rig_date: dateOrNull(s.gran_date),
