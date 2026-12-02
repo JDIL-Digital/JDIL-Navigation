@@ -643,7 +643,7 @@ export default function PODetailPanel({ po, onClose, onSave }) {
                     <tr className="border-b border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400">
                       <th className="text-left py-2 pr-2 font-medium">Item Code</th>
                       <th className="text-center py-2 px-2 font-medium">Ordered</th>
-                      <th className="text-center py-2 px-2 font-medium">Delivered</th>
+                      <th className="text-center py-2 px-2 font-medium">Received Quantity</th>
                       <th className="text-center py-2 px-2 font-medium">Pending</th>
                       <th className="text-right py-2 pl-2 font-medium">Status</th>
                     </tr>
