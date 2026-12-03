@@ -2576,8 +2576,8 @@ function StandaloneLpoBackfillSub() {
             className="bg-jdil-green hover:brightness-110 disabled:opacity-50 text-white text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
             {dryStatus === 'loading' && <Spinner />} Dry Run Discovery
           </button>
-          <button onClick={runExec} disabled={busy || !dryResult}
-            title={!dryResult ? 'Run a dry run first' : 'Stage + promote the missing LPOs'}
+          <button onClick={runExec} disabled={busy}
+            title="Stage + promote the missing LPOs"
             className="border border-jdil-green text-jdil-green hover:bg-jdil-green/10 disabled:opacity-50 text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
             {execStatus === 'running' && <Spinner />} Execute Backfill
           </button>
