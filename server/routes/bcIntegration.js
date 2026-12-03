@@ -174,7 +174,7 @@ router.get('/test-fetch', async (req, res) => {
 
     let query = '?$top=5'
     if (wantsExpand) query += '&$expand=blanketLines($expand=linkedOrders($expand=receiptHeaders($expand=receiptLines)))'
-    if (type === 'recent') query += "&$filter=MRReleasedDate ge '2026-07-01'"   // quoted: MRReleasedDate is Edm.String in BC
+    if (type === 'recent') query += "&$filter=MRReleasedDate ge '2026-04-01'"   // quoted: MRReleasedDate is Edm.String in BC
     const url = base + query
 
     console.log(`[bc-fetch] GET ${url}`)   // URL + status only — never the token

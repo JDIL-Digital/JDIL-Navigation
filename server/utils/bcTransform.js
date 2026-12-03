@@ -6,7 +6,7 @@
  * tables — nothing here writes to the database. Not wired into index.js yet.
  */
 
-const SYNC_CUTOFF_DATE = '2026-07-01'
+const SYNC_CUTOFF_DATE = '2026-04-01'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. extractRigPrefix
@@ -282,7 +282,7 @@ function parseDate(bcDateString) {
 // 8. isWithinSyncRange  (pure)
 // ─────────────────────────────────────────────────────────────────────────────
 /**
- * True if an MR date is on/after the sync cutoff (2026-07-01). Null → false.
+ * True if an MR date is on/after the sync cutoff (2026-04-01). Null → false.
  * YYYY-MM-DD strings sort lexicographically == chronologically.
  * @param {string|null} mrDate
  * @returns {boolean}
