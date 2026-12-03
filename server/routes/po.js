@@ -314,6 +314,14 @@ router.patch('/:id', requireAuth, async (req, res) => {
       }
     } catch (e) { console.error('[notify] in-app status change error:', e) }
 
+    // Kill switch: status-change emails are sent ONLY when STATUS_EMAIL_ENABLED
+    // is exactly 'true'. Unset/false/anything else → no status-change emails.
+    // In-app notifications above are unaffected.
+    if (process.env.STATUS_EMAIL_ENABLED !== 'true') {
+      console.log(`[email] Status-change email suppressed for ${data.po_number} (${oldStatus}→${newStatus}) — STATUS_EMAIL_ENABLED is not 'true'`)
+      return
+    }
+
     // Email routing: Purchase → Logistics
     if (PURCHASE_STAGES.has(oldStatus) && LOGISTICS_STAGES.has(newStatus)) {
       try {
