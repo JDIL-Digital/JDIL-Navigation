@@ -411,8 +411,16 @@ function transformStandaloneLPO(po, enrich = {}, lookups = {}) {
  */
 function buildStandaloneLineItems(receiptLines) {
   const lines = Array.isArray(receiptLines) ? receiptLines : []
+  // BC encodes lineType names as XML element names: '_x0020_' = space, '_x002F_' = '/'.
+  // e.g. 'G_x002F_L_x0020_Account' -> 'G/L Account', '_x0020_' -> ' '.
+  const decodeBcName = (v) =>
+    String(v ?? '').replace(/_x([0-9A-Fa-f]{4})_/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  // Keep every receipt line EXCEPT the blank text/comment lines (lineType decodes to
+  // empty/whitespace, raw '_x0020_'). Those are description-only filler with receivedQty 0.
+  // This keeps real lines of ANY type — 'Item', 'G/L Account', and any future type —
+  // rather than whitelisting a single type.
   return lines
-    .filter(l => l && l.lineType === 'Item')
+    .filter(l => l && decodeBcName(l.lineType).trim() !== '')
     .map(l => {
       const rq = Number(l.receivedQty ?? 0) || 0
       const ln = Number(l.lineNo)

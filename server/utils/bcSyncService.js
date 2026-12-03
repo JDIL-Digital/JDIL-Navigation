@@ -389,15 +389,30 @@ async function stageRigLpos({ rig_prefix, fiscal_years, runId, timeBudgetMs = 5 
     const allLines = Array.isArray(enrich.receiptLines) ? enrich.receiptLines : []
     const lineItems = buildStandaloneLineItems(allLines)
     const nonItem = allLines.length - lineItems.length
-    if (nonItem > 0) { filteredNonItemTotal += nonItem; console.log(`[standalone-lpo] Filtered ${nonItem} non-Item lines from PO ${po.poNumber}`) }
+    if (nonItem > 0) { filteredNonItemTotal += nonItem; console.log(`[standalone-lpo] Filtered ${nonItem} blank text/comment lines from PO ${po.poNumber}`) }
 
     const warnings = []
     if (!rigLookup.matched) warnings.push(`unknown rig: ${rigPrefixVal || '(none)'}`)
     if (buyerLookup.needs_manual_review) warnings.push(`buyer not assigned - needs manual review${buyerLookup.bc_value ? ` (${buyerLookup.bc_value})` : ''}`)
 
+    // Build the staging row by EXPLICITLY whitelisting real bc_po_staging columns
+    // (same pattern as stageRig's BO-walk row). Do NOT spread ...row: the transform
+    // output also carries po_orders-only fields (bc_source, bc_last_synced) that have
+    // no column on bc_po_staging and make PostgREST reject the whole insert.
     poRecords.push({
       row: {
-        ...row,
+        mr_number: row.mr_number, mr_description: row.mr_description, mr_date: row.mr_date,
+        rig_name: row.rig_name, office_location: row.office_location,
+        po_number: row.po_number, vendor_code: row.vendor_code, vendor_name: row.vendor_name,
+        vendor_contact_person: row.vendor_contact_person, vendor_phone: row.vendor_phone,
+        material_description_1: row.material_description_1,
+        material_description_2: row.material_description_2,
+        po_date: row.po_date, po_status: row.po_status, bc_po_status: row.bc_po_status,
+        buyer_code: row.buyer_code, buyer_code_raw: row.buyer_code_raw,
+        grn_number: row.grn_number, gran_date: row.gran_date,
+        bc_blanket_order_id: row.bc_blanket_order_id, bc_linked_order_id: row.bc_linked_order_id,
+        bc_fetch_source: row.bc_fetch_source,                              // 'standalone_lpo'
+        quantities_pending_confirmation: row.quantities_pending_confirmation,
         sync_run_id: runId,
         sync_action: 'INSERT',
         promotion_status: 'pending',
