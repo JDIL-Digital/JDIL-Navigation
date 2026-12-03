@@ -2641,7 +2641,153 @@ function StandaloneLpoBackfillSub() {
   )
 }
 
-const SUB_TABS = ['Rig Mapping', 'Buyer Mapping', 'Buyer Aliases', 'Data Quality Alerts', 'Staging Rows', '⏱ Sync History', 'Standalone LPO Backfill']
+// ── Enrich Manual POs from BC ──────────────────────────────────────────────────
+// Reconciles pre-BC MANUAL POs (bc_source=false) that BC reports as received but
+// whose DB row has no GRN. Dry run previews; Execute applies (gated server-side).
+function EnrichManualPosSub() {
+  const [rig, setRig] = useState('RD1')
+  const [fy, setFy] = useState('2627,2728')
+  const [limit, setLimit] = useState('')
+  const [dryStatus, setDryStatus] = useState('idle')   // idle | loading | success | error
+  const [dryResult, setDryResult] = useState(null)
+  const [execStatus, setExecStatus] = useState('idle')  // idle | running | done | error
+  const [execResult, setExecResult] = useState(null)
+  const [error, setError] = useState(null)
+
+  const qstr = (dry) => `?rig_prefix=${encodeURIComponent(rig)}&fiscal_years=${encodeURIComponent(fy)}&dry_run=${dry}` +
+    (limit.trim() ? `&limit=${encodeURIComponent(limit.trim())}` : '')
+
+  const runDry = async () => {
+    setDryStatus('loading'); setError(null); setDryResult(null); setExecResult(null)
+    try {
+      const r = await biApi(`/enrich-manual${qstr(true)}`, 'POST')
+      setDryResult(r); setDryStatus('success')
+    } catch (e) { setError(e.message || String(e)); setDryStatus('error') }
+  }
+
+  const runExec = async () => {
+    const n = dryResult?.eligible ?? '?'
+    if (!window.confirm(`Enrich manual POs for ${rig} (FY ${fy})?\n\nThis UPDATES ${n} existing manual PO(s) in place: pulls GRN + received line items from BC, sets status "Delivered to Rig", and flips bc_source=true. Original remarks/created_by are preserved. This cannot be auto-undone.`)) return
+    setExecStatus('running'); setError(null); setExecResult(null)
+    try {
+      const r = await biApi(`/enrich-manual${qstr(false)}`, 'POST')
+      setExecResult(r); setExecStatus('done')
+    } catch (e) { setError(e.message || String(e)); setExecStatus('error') }
+  }
+
+  const busy = dryStatus === 'loading' || execStatus === 'running'
+
+  const renderResult = (r, isExec) => (
+    <div className="mt-3">
+      <div className="flex flex-wrap gap-3 mb-3">
+        <StatCard label="Scanned" value={r.scanned} color="gray" />
+        <StatCard label="Eligible" value={r.eligible} color="orange" />
+        <StatCard label={isExec ? 'Enriched' : 'Would enrich'} value={r.enriched} color="green" />
+        <StatCard label="Line items added" value={r.line_items_added} color="gray" />
+        <StatCard label="Placeholders superseded" value={r.placeholders_superseded} color="gray" />
+        {isExec && r.failed > 0 && <StatCard label="Failed" value={r.failed} color="orange" />}
+      </div>
+      <div className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+        Skipped — already has GRN: {r.skipped?.already_has_grn ?? 0} · BC no GRN yet: {r.skipped?.bc_no_grn ?? 0} ·
+        not in BC: {r.skipped?.not_in_bc ?? 0} · past delivered: {r.skipped?.status_past_delivered ?? 0}
+        {(r.skipped?.limit_reached ?? 0) > 0 ? ` · limit reached: ${r.skipped.limit_reached}` : ''}
+      </div>
+      <div className="overflow-x-auto border border-gray-200 dark:border-gray-800 rounded-lg">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400 text-left">
+              <th className="py-2 px-3 font-medium">PO number</th>
+              <th className="py-2 px-3 font-medium">DB → BC status</th>
+              <th className="py-2 px-3 font-medium">New GRN</th>
+              <th className="py-2 px-3 font-medium text-right">+Lines</th>
+              <th className="py-2 px-3 font-medium text-right">Superseded</th>
+              <th className="py-2 px-3 font-medium text-right">BC recv qty</th>
+              <th className="py-2 px-3 font-medium">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(r.details || []).map((d, i) => {
+              const act = d.action === 'error' ? 'error' : d.action === 'skip' ? (d.reason || 'skip') : (isExec ? 'enriched' : 'would enrich')
+              const isAct = d.action === 'enrich' || d.action === 'would_enrich'
+              return (
+                <tr key={d.po_number + i} className="border-b border-gray-100 dark:border-gray-800">
+                  <td className="py-2 px-3 font-medium whitespace-nowrap">{d.po_number}</td>
+                  <td className="py-2 px-3 text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">{d.db_status || '—'}{d.bc_status ? ` → ${d.bc_status}` : ''}</td>
+                  <td className="py-2 px-3 text-xs whitespace-nowrap">{d.new_grn || (d.db_grn ? <span className="text-gray-400">has {d.db_grn}</span> : '—')}</td>
+                  <td className="py-2 px-3 text-right">{isAct ? (d.line_items_to_add ?? 0) : '—'}</td>
+                  <td className="py-2 px-3 text-right">{isAct ? (d.placeholders_to_supersede ?? 0) : '—'}</td>
+                  <td className="py-2 px-3 text-right">{isAct ? (d.bc_received_qty ?? 0) : '—'}</td>
+                  <td className={`py-2 px-3 text-xs ${d.action === 'error' ? 'text-red-600' : isAct ? 'text-green-600 dark:text-green-400' : 'text-gray-500'}`}>{act}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4">
+        <h3 className="font-semibold text-gray-800 dark:text-gray-100 mb-1">Enrich Manual POs from BC</h3>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+          Reconciles pre-BC <strong>manual</strong> POs that BC shows as received (a GRN exists) but whose app record has no GRN.
+          Pulls the GRN, delivered date, BC status and real receipt line items onto the existing row, sets status
+          <code className="mx-1 px-1 rounded bg-gray-100 dark:bg-gray-800">Delivered to Rig</code>, and adopts it into BC management
+          (<code className="mx-1 px-1 rounded bg-gray-100 dark:bg-gray-800">bc_source=true</code>). Original remarks and created-by are preserved; an audit note is appended.
+          Run a dry run first — it only reads from BC.
+        </p>
+
+        <div className="flex flex-wrap items-end gap-3 mb-4">
+          <label className="text-sm">
+            <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Rig</span>
+            <select value={rig} onChange={e => setRig(e.target.value)} disabled={busy}
+              className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 rounded-md px-2.5 py-1.5 text-sm">
+              {LPO_RIGS.map(r => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Fiscal year(s)</span>
+            <input value={fy} onChange={e => setFy(e.target.value)} disabled={busy} placeholder="2627,2728"
+              className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 rounded-md px-2.5 py-1.5 text-sm w-32" />
+          </label>
+          <label className="text-sm">
+            <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">Limit (0 = all)</span>
+            <input value={limit} onChange={e => setLimit(e.target.value)} disabled={busy} placeholder="0"
+              className="border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 rounded-md px-2.5 py-1.5 text-sm w-20" />
+          </label>
+          <button onClick={runDry} disabled={busy}
+            className="bg-jdil-green hover:brightness-110 disabled:opacity-50 text-white text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
+            {dryStatus === 'loading' && <Spinner />} Dry Run
+          </button>
+          <button onClick={runExec} disabled={busy || !dryResult}
+            title={!dryResult ? 'Run a dry run first' : 'Apply the enrichment to the eligible POs'}
+            className="border border-jdil-green text-jdil-green hover:bg-jdil-green/10 disabled:opacity-50 text-sm font-medium px-4 py-1.5 rounded-md inline-flex items-center gap-2">
+            {execStatus === 'running' && <Spinner />} Execute Enrich
+          </button>
+        </div>
+
+        {error && <ErrorBanner error={error} onRetry={dryStatus === 'error' ? runDry : undefined} />}
+
+        {execResult && (
+          <div className="mb-2">
+            <div className="text-sm font-medium text-green-700 dark:text-green-400 mb-1">Execute result</div>
+            {renderResult(execResult, true)}
+          </div>
+        )}
+        {dryResult && !execResult && (
+          <div>
+            <div className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Dry run — preview (no writes)</div>
+            {renderResult(dryResult, false)}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const SUB_TABS = ['Rig Mapping', 'Buyer Mapping', 'Buyer Aliases', 'Data Quality Alerts', 'Staging Rows', '⏱ Sync History', 'Standalone LPO Backfill', 'Enrich Manual POs']
 
 export default function BCIntegrationTab() {
   const [sub, setSub] = useState(0)
@@ -2688,6 +2834,7 @@ export default function BCIntegrationTab() {
       {sub === 4 && <StagingRowsSub initialRunId={stagingRunId} />}
       {sub === 5 && <SyncHistorySub onViewStaging={id => { setStagingRunId(id); setSub(4) }} initialExpandRunId={historyExpandId} />}
       {sub === 6 && <StandaloneLpoBackfillSub />}
+      {sub === 7 && <EnrichManualPosSub />}
     </div>
   )
 }

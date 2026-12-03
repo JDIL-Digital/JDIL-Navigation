@@ -4,6 +4,7 @@ const { getBCAccessToken } = require('../utils/bcAuth')
 const { supabase } = require('../utils/supabaseAdmin')
 const { previewSync } = require('../utils/bcSyncProcessor')
 const { stageRig, promoteRun, stageRigLpos, fetchStandaloneLPOs } = require('../utils/bcSyncService')
+const { enrichManualPos } = require('../utils/bcEnrichManual')
 const { getSchedulerStatus, runFullSync, peekLock, RIG_PREFIXES } = require('../utils/bcCronScheduler')
 const rateLimiter = require('../utils/bcRateLimiter')
 const { withRetry } = require('../utils/bcRetry')
@@ -868,6 +869,44 @@ router.post('/backfill-standalone', async (req, res) => {
     accepted: true, sync_run_id: runId, status: 'queued', rig_filter: rigParam || 'ALL',
     message: `Standalone LPO backfill started for ${rigParam || 'all rigs'}. Poll /sync-runs/${runId} for progress.`,
   })
+})
+
+// ─── POST /api/admin/bc-integration/enrich-manual ─────────────────────────────
+//   ?rig_prefix=RD1&fiscal_years=2627,2728&dry_run=true|false&limit=0
+// Enriches pre-BC MANUAL POs (bc_source=false) in place from BC: pulls GRN,
+// delivered date, BC status and real receipt line items onto the existing row,
+// flips bc_source=true (bc_fetch_source='manual_enrich'), and appends an audit
+// remark. Only touches rows BC reports as received (GRN present) whose DB row has
+// no grn_number yet. Both phases are SYNCHRONOUS (pilot-scoped to one rig).
+//   • dry_run=true  → READ-ONLY preview. No writes.
+//   • dry_run=false → gated by BC_SYNC_ENABLED. Applies the enrichment.
+router.post('/enrich-manual', async (req, res) => {
+  const rigParam = String(req.query.rig_prefix || '').trim().replace(/[^A-Za-z0-9]/g, '')
+  const fiscal_years = String(req.query.fiscal_years || '2627,2728')
+    .split(',').map(s => s.trim().replace(/[^0-9]/g, '')).filter(Boolean)
+  const dry_run = req.query.dry_run !== 'false'   // default to the safe read-only path
+  const limit = Math.max(0, parseInt(req.query.limit, 10) || 0)
+
+  if (!rigParam) {
+    return res.status(400).json({ success: false, error: 'rig_prefix is required', hint: 'Pilot with a single rig, e.g. RD1.' })
+  }
+
+  // Real writes are gated by the same kill-switch as the backfill.
+  if (!dry_run && process.env.BC_SYNC_ENABLED !== 'true') {
+    return res.status(403).json({
+      success: false, error: 'BC sync is disabled',
+      message: 'Enrichment requires BC_SYNC_ENABLED=true in server environment',
+      hint: 'Safety gate — set BC_SYNC_ENABLED=true in server/.env and restart. Dry runs are always allowed.',
+    })
+  }
+
+  try {
+    const out = await enrichManualPos({ rig_prefix: rigParam, fiscal_years, dry_run, limit })
+    return res.json({ success: true, ...out })
+  } catch (e) {
+    console.error(`[enrich-manual] ${dry_run ? 'dry-run' : 'execute'} FAILED:`, e.message)
+    return res.status(500).json({ success: false, error: e.message, hint: e.hint || 'Check BC credentials and configuration in server/.env.' })
+  }
 })
 
 module.exports = router
