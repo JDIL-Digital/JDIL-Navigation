@@ -21,8 +21,11 @@ const {
 // Build line items for one PO: ordered quantities come from the parent Level-2
 // blanketLine(s); received quantities are summed from the PO's Level-5
 // receiptLines, matched by item code.
-// NOTE: BC field names are best-effort guesses until verified against real JSON
-// — adjust the fallbacks once a sample is available.
+// BC's receiptLine received-qty field is `receivedQty` (verified against live BC
+// JSON, Dec 2026) — it must be FIRST in the fallback chain. The older guesses
+// (quantity/receivedQuantity/…) never matched, so every BO-walk line previously
+// staged qty_received = 0, leaving delivered lines stuck at 0 pending. Kept as
+// fallbacks only in case the BC projection ever renames the field.
 function extractLineItems(blanketLine, po) {
   if (!blanketLine) return []
 
@@ -31,7 +34,7 @@ function extractLineItems(blanketLine, po) {
   for (const h of (Array.isArray(po?.receiptHeaders) ? po.receiptHeaders : [])) {
     for (const rl of (Array.isArray(h.receiptLines) ? h.receiptLines : [])) {
       const code = rl.itemNo ?? rl.ItemNo ?? rl.no ?? null
-      const rq   = Number(rl.quantity ?? rl.receivedQuantity ?? rl.qtyReceived ?? rl.Quantity ?? 0) || 0
+      const rq   = Number(rl.receivedQty ?? rl.receivedQuantity ?? rl.qtyReceived ?? rl.quantity ?? rl.Quantity ?? 0) || 0
       if (code != null) receivedByItem[code] = (receivedByItem[code] || 0) + rq
     }
   }

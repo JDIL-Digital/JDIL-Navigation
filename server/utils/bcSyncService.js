@@ -643,27 +643,37 @@ async function promoteRun({ sync_run_id, batch_size = 10, dry_run = false, creat
           console.log(`[bc-promote] Skipped GRN update for PO ${s.po_number}: not BC source`)
         }
 
-        // (c) Received-qty sync — for line items ALREADY on this PO, raise
-        //     quantity_delivered UP to BC's aggregated qty_received when BC reports
-        //     more received than we currently hold. Never lowers a value; BC-sourced
-        //     POs only. The add-missing-line-items flow below is unchanged.
+        // (c) Received-qty sync — propagate BC's receiptLine receivedQty onto the
+        //     line items ALREADY on this PO, matched by item_name == BC itemNo.
+        //     Raises quantity_delivered UP to BC's received qty; NEVER lowers it,
+        //     and leaves quantity_ordered and line remarks untouched. BC-sourced
+        //     POs only (the 235 original manual rows stay out). Covers EVERY
+        //     existing line on the PO — not only ones compared against newLis — so
+        //     a PO flipped to 'Delivered to Rig' by a GRN no longer keeps its
+        //     lines stuck at delivered 0 / pending = ordered.
         if (cur.bc_source === true) {
-          const dupLis = stagingLis.filter(li => !newLis.includes(li) && Number(li.qty_received) > 0)
-          if (dupLis.length) {
-            const codes = [...new Set(dupLis.map(li => li.item_code))]
+          // Received qty per item code for this PO. extractLineItems already sums
+          // receiptLines per code and stamps that total on each ordered line, so
+          // take the MAX across staging rows (the per-PO received total) rather
+          // than summing — summing would double-count a code on multiple lines.
+          const recvByCode = new Map()
+          for (const li of stagingLis) {
+            const q = Number(li.qty_received) || 0
+            if (li.item_code != null && q > 0) {
+              recvByCode.set(li.item_code, Math.max(recvByCode.get(li.item_code) || 0, q))
+            }
+          }
+          if (recvByCode.size) {
             const { data: existingRows } = await supabase.from('po_line_items')
-              .select('id, item_name, quantity_delivered').eq('po_id', poId).in('item_name', codes)
-            const rowByName = new Map()
-            for (const r of existingRows || []) if (!rowByName.has(r.item_name)) rowByName.set(r.item_name, r)
-            for (const li of dupLis) {
-              const row = rowByName.get(li.item_code)
-              if (!row) continue
-              const staged = Number(li.qty_received)
+              .select('id, item_name, quantity_delivered').eq('po_id', poId).in('item_name', [...recvByCode.keys()])
+            for (const row of existingRows || []) {
+              const staged = recvByCode.get(row.item_name)
+              if (staged == null) continue
               const current = Number(row.quantity_delivered) || 0
               if (staged > current) {
                 await supabase.from('po_line_items')
                   .update({ quantity_delivered: staged, updated_at: now() }).eq('id', row.id)
-                console.log(`[bc-promote] Updated qty_received for PO ${s.po_number} item ${li.item_code}: ${current} -> ${staged}`)
+                console.log(`[bc-promote] Delivered qty for PO ${s.po_number} item ${row.item_name}: ${current} -> ${staged}`)
               }
             }
           }
