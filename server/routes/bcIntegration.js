@@ -336,6 +336,34 @@ router.post('/sync-to-staging', async (req, res) => {
   const fiscal_years = String(req.query.fiscal_years || '2627,2728')
     .split(',').map(s => s.trim().replace(/[^0-9]/g, '')).filter(Boolean)
 
+  // ── All-rigs request (no rig_prefix) → delegate to the proven per-rig loop ───
+  // A single unfiltered all-rigs fetch fills its 1000-BO page cap (~3300 in-range
+  // BOs exist) and stages 0 (or only the first subset by documentNo order).
+  // runFullSync() walks each rig within its own budget — the exact path the 9am/
+  // 6pm cron uses — so every rig is covered. Fire-and-forget like /trigger-sync-
+  // now; the client watches progress via GET /cron-status. runFullSync creates
+  // and finalizes its own bc_sync_runs row (rig_filter='ALL'); we don't open one.
+  if (!rig_prefix) {
+    const lock = await peekLock()
+    if (lock.blocked) {
+      return res.status(409).json({
+        success: false,
+        error: 'Sync already running',
+        existing_run_id: lock.existing_run_id,
+        message: 'A sync is already running. Please wait for it to finish.',
+      })
+    }
+    runFullSync(`manual-admin-${req.user.id}`, req.user.id)
+      .catch(e => console.error('[bc-staging] all-rigs delegate error:', e.message))
+    return res.status(202).json({
+      accepted: true,
+      delegated: 'runFullSync',
+      message: 'No rig specified — started a full per-rig sync across all rigs (same path as the scheduled cron). Watch progress in the Automated Sync card / GET /cron-status.',
+      promote_enabled: process.env.BC_SYNC_ENABLED === 'true',
+    })
+  }
+
+  // ── Single-rig request → stage just that rig (per-rig + FY filtered) ─────────
   // Open a sync-run log row up front so failures are recorded too.
   const { data: run, error: runErr } = await supabase
     .from('bc_sync_runs')

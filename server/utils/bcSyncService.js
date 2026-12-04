@@ -50,12 +50,25 @@ function bcBase() {
   return `https://api.businesscentral.dynamics.com/v2.0/${encodeURIComponent(BC_TENANT_ID)}/${encodeURIComponent(BC_ENVIRONMENT)}/api/TCPL/Procurement/v2.0/companies(${BC_COMPANY_ID})/blanketOrdersnew`
 }
 
-// Same filter logic the routes use: per-rig + fiscal-year, or plain prefix, or none.
+// Same filter logic the routes use: per-rig + fiscal-year, plain rig prefix,
+// fiscal-year across ALL rigs, or none.
 function buildFilter(rig_prefix, fiscal_years) {
   if (rig_prefix && fiscal_years.length) {
     return `&$filter=${fiscal_years.map(fy => `startswith(documentNo,'${rig_prefix}/BO/${fy}')`).join(' or ')}`
   }
   if (rig_prefix) return `&$filter=startswith(documentNo,'${rig_prefix}/')`
+  // All-rigs (no prefix) but fiscal years given → STILL constrain by FY. Without
+  // this the fetch runs completely unfiltered and, ordered by documentNo desc,
+  // fills its 1000-BO page cap with old out-of-range BOs (TAWS/… FY2324 etc.) —
+  // so every in-range BO is truncated away and 0 are staged (the all-rigs manual
+  // sync bug). contains('/BO/<fy>/') matches that FY segment across every rig.
+  // CAVEAT: the in-range set (~3300 BOs for 2627+2728) still exceeds the 1000-BO
+  // safety cap (BO_MAX_PAGES × BO_FETCH_TOP), so a single all-rigs call remains
+  // partially truncated. Run per-rig (as the cron does) for complete coverage;
+  // this guard only prevents the pathological "all old BOs / 0 staged" outcome.
+  if (fiscal_years.length) {
+    return `&$filter=${fiscal_years.map(fy => `contains(documentNo,'/BO/${fy}/')`).join(' or ')}`
+  }
   return ''
 }
 
