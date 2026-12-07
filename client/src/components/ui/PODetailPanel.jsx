@@ -234,6 +234,39 @@ export default function PODetailPanel({ po, onClose, onSave }) {
     setGraceBusy(false)
   }
 
+  // ── Pause escalation (admin only) ───────────────────────────────────────────
+  // SEPARATE from the grace period above: pausing SILENCES the daily escalation
+  // emails for this PO, whereas grace-period keeps emailing (known backlog).
+  const [pauseBusy, setPauseBusy]           = useState(false)
+  const [pauseFormOpen, setPauseFormOpen]   = useState(false)
+  const [pauseReason, setPauseReason]       = useState('')
+  const [pauseError, setPauseError]         = useState('')
+  async function handleEscalationPause(enabled) {
+    if (enabled && !pauseReason.trim()) { setPauseError('Reason is required to pause escalation'); return }
+    setPauseBusy(true); setPauseError('')
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const resp = await fetch(`/api/po/${po.id}/escalation-pause`, {
+        method: 'POST',
+        headers: {
+          'Content-Type':  'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({ enabled, reason: pauseReason.trim() || null }),
+      })
+      const result = await resp.json()
+      if (!resp.ok) { setPauseError(result.error || 'Request failed'); setPauseBusy(false); return }
+      setForm(f => ({ ...f, ...result.data }))
+      setPauseFormOpen(false)
+      setPauseReason('')
+      onSave?.()
+    } catch (e) {
+      console.error('Escalation pause error:', e)
+      setPauseError(`Network error: ${e.message}`)
+    }
+    setPauseBusy(false)
+  }
+
   const [clearing, setClearing] = useState(false)
   async function handleClearAlerts() {
     setClearing(true)
@@ -511,6 +544,75 @@ export default function PODetailPanel({ po, onClose, onSave }) {
             )}
             {graceError && (
               <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">{graceError}</p>
+            )}
+          </div>
+        )}
+
+        {/* Pause escalation (admin only) — SEPARATE from grace period: this
+            SILENCES the daily escalation emails for this PO. */}
+        {role === 'admin' && (
+          <div className="px-5 py-2.5 border-b border-gray-200 dark:border-gray-800">
+            <p className="text-xs font-semibold text-gray-600 dark:text-gray-300 mb-0.5">Pause Escalation (admin only)</p>
+            <p className="text-[11px] text-gray-400 dark:text-gray-500 mb-2">
+              Temporarily stop daily escalation emails for this PO. Use when a logistics issue is known and under active handling.
+            </p>
+            {form.escalation_paused === true ? (
+              <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-green-800 dark:text-green-300">
+                      ✓ Escalation PAUSED
+                    </p>
+                    <p className="text-[11px] text-green-700 dark:text-green-400 mt-0.5">
+                      Reason: {form.escalation_paused_reason || 'No reason recorded'}
+                    </p>
+                    <p className="text-[11px] text-green-700 dark:text-green-400 mt-0.5 truncate">
+                      Paused by {form.escalation_paused_by || 'unknown'}
+                      {form.escalation_paused_at && ` on ${formatDate(form.escalation_paused_at.split('T')[0])}`}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleEscalationPause(false)}
+                    disabled={pauseBusy}
+                    className="text-xs shrink-0 border border-green-300 dark:border-green-700 text-green-700 dark:text-green-300 hover:bg-green-100 dark:hover:bg-green-900/40 px-2.5 py-1 rounded-md disabled:opacity-60">
+                    {pauseBusy ? 'Resuming…' : 'Resume Escalation'}
+                  </button>
+                </div>
+              </div>
+            ) : pauseFormOpen ? (
+              <div className="flex items-start gap-2">
+                <textarea
+                  rows={2}
+                  className="input-field flex-1 text-xs"
+                  placeholder="Reason to pause escalation (required)…"
+                  value={pauseReason}
+                  autoFocus
+                  onChange={e => setPauseReason(e.target.value)}
+                />
+                <button
+                  onClick={() => handleEscalationPause(true)}
+                  disabled={pauseBusy || !pauseReason.trim()}
+                  className="text-xs bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white px-2.5 py-1.5 rounded-md shrink-0">
+                  {pauseBusy ? 'Pausing…' : 'Confirm Pause'}
+                </button>
+                <button
+                  onClick={() => { setPauseFormOpen(false); setPauseReason(''); setPauseError('') }}
+                  className="text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 px-1.5 py-1.5 shrink-0">
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-gray-500 dark:text-gray-400">Escalation ACTIVE</span>
+                <button
+                  onClick={() => setPauseFormOpen(true)}
+                  className="text-xs shrink-0 border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 px-2.5 py-1 rounded-md">
+                  Pause Escalation
+                </button>
+              </div>
+            )}
+            {pauseError && (
+              <p className="mt-1.5 text-[11px] text-red-600 dark:text-red-400">{pauseError}</p>
             )}
           </div>
         )}

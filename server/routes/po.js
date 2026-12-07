@@ -590,4 +590,45 @@ router.post('/:id/grace-period', requireAuth, async (req, res) => {
   res.json({ success: true, data })
 })
 
+// ─── POST /api/po/:id/escalation-pause — admin: pause/resume PO escalation ────
+// Body: { enabled: boolean, reason?: string }
+// When paused, the daily escalation cron SKIPS this PO entirely (distinct from
+// the grace period, which still emails).
+router.post('/:id/escalation-pause', requireAuth, async (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin access required' })
+
+  const enabled = req.body.enabled === true
+  const reason  = String(req.body.reason || '').trim()
+  if (enabled && !reason) {
+    return res.status(400).json({ error: 'A reason is required to pause escalation for a PO' })
+  }
+
+  const patch = enabled
+    ? {
+        escalation_paused: true,
+        escalation_paused_reason: reason.slice(0, 500),
+        escalation_paused_at: new Date().toISOString(),
+        escalation_paused_by: req.user.email || req.user.id,
+      }
+    : {
+        escalation_paused: false, escalation_paused_reason: null,
+        escalation_paused_at: null, escalation_paused_by: null,
+      }
+
+  const { data, error } = await supabase
+    .from('po_orders')
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', req.params.id).select().single()
+  if (error) return res.status(400).json({ error: error.message })
+
+  await supabase.from('audit_log').insert({
+    po_id: req.params.id, changed_by: req.user.id, field_changed: 'escalation_paused',
+    old_value: String(!enabled), new_value: String(enabled),
+    reason: enabled ? `Escalation paused: ${reason}` : `Escalation resumed by ${req.user.email || req.user.id}`,
+    changed_at: new Date().toISOString(),
+  }).catch(e => console.error('[escalation-pause] audit error:', e))
+
+  res.json({ success: true, data })
+})
+
 module.exports = router

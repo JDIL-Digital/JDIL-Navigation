@@ -7,6 +7,11 @@
 const PINTO   = 'minguel.pinto@jindalmumbai.com'   // vendor-side owner / fallback
 const MOORTHY = 'moorthy@jindalmumbai.com'         // logistics-side owner / fallback
 
+// ── New 4-stage escalation recipients (escalationService.js) ─────────────────
+const PROCUREMENT_COMMON = 'procurement@jindalmumbai.com'  // buyer-email fallback (unmapped / missing buyer)
+const OPS_MANAGER        = 's.chakraborty@jindalmumbai.com' // Shekhar Chakraborty — Stage 4 CC
+const MINNU_ANAND        = 'minnu.anand@jindalmumbai.com'   // fallback Rig Manager for unmapped rigs
+
 // ── Login domain restriction + whitelist exceptions ──────────────────────────
 // Mirror of client/src/utils/constants.js EMAIL_WHITELIST — keep the two in
 // sync. Entries must be lowercase (matched against a normalized email).
@@ -30,17 +35,22 @@ const LOGISTICS_STAGES = ['At JDIL Location', 'Dispatched from JDIL', 'In Transi
 // Rig → rig-manager email. "DD" variants share the base rig's manager.
 // Directional Drilling and MLU are intentionally excluded — getRigManager()
 // returns null for them, which means "skip the Rig Manager CC".
+// NOTE (Dec 2026): Pioneer and Discovery 1 managers were SWAPPED for the new
+// 4-stage escalation spec; Explorer confirmed sk.sinha. The " DD" variants are
+// kept in sync with their base rig so a direct lookup never returns a stale
+// email — though getRigManagerEmail() normalizes the name first and matches the
+// base entry regardless.
 const RIG_MANAGERS = {
-  'Discovery 1':       'sanjay.mahavar@jindalmumbai.com',
-  'Discovery 1 DD':    'sanjay.mahavar@jindalmumbai.com',
+  'Discovery 1':       'varun.aggarwal@jindalmumbai.com',   // was sanjay.mahavar (swapped)
+  'Discovery 1 DD':    'varun.aggarwal@jindalmumbai.com',
   'Virtue 1':          's.mancharkar@jindalmumbai.com',
   'Virtue 1 DD':       's.mancharkar@jindalmumbai.com',
   'Jindal Star':       'vivek.verma@jindalmumbai.com',
   'Jindal Star DD':    'vivek.verma@jindalmumbai.com',
   'Jindal Explorer':   'sk.sinha@jindalmumbai.com',
   'Jindal Explorer DD':'sk.sinha@jindalmumbai.com',
-  'Jindal Pioneer':    'varun.aggarwal@jindalmumbai.com',
-  'Jindal Pioneer DD': 'varun.aggarwal@jindalmumbai.com',
+  'Jindal Pioneer':    'sanjay.mahavar@jindalmumbai.com',   // was varun.aggarwal (swapped)
+  'Jindal Pioneer DD': 'sanjay.mahavar@jindalmumbai.com',
   'Jindal Supreme':    'nidhish.kumar@jindalmumbai.com',
   'Jindal Supreme DD': 'nidhish.kumar@jindalmumbai.com',
 }
@@ -49,6 +59,29 @@ const RIG_MANAGERS = {
 function getRigManager(rigName) {
   if (!rigName) return null
   return RIG_MANAGERS[rigName] || null
+}
+
+/**
+ * Normalize a rig name for manager lookup: strip a trailing Dry-Dock / DD marker
+ * (with or without parentheses, any case) and collapse whitespace. So
+ * "Jindal Pioneer Dry Dock", "Jindal Pioneer (Dry Dock)", "Jindal Pioneer DD"
+ * and "Jindal Pioneer (DD)" all normalize to "Jindal Pioneer".
+ */
+function normalizeRigName(name = '') {
+  return String(name)
+    .replace(/[\s(]*(dry\s*dock|dd)[\s)]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Rig-manager email for the NEW escalation system. Normalizes the rig name
+ * (handles Dry-Dock variants), then falls back to Minnu Anand when the rig has
+ * no mapped manager — so this ALWAYS returns a deliverable address.
+ */
+function getRigManagerEmail(jdilRigName) {
+  const norm = normalizeRigName(jdilRigName)
+  return RIG_MANAGERS[norm] || MINNU_ANAND
 }
 
 /**
@@ -84,8 +117,10 @@ function levelForDays(daysLate) {
 
 module.exports = {
   PINTO, MOORTHY,
+  PROCUREMENT_COMMON, OPS_MANAGER, MINNU_ANAND,
   ALLOWED_DOMAIN, EMAIL_WHITELIST, isAllowedEmail,
   PURCHASE_STAGES, LOGISTICS_STAGES,
   RIG_MANAGERS, getRigManager,
+  normalizeRigName, getRigManagerEmail,
   ESCALATION_LEVELS, levelForDays,
 }

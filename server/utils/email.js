@@ -561,6 +561,7 @@ function renderSummaryEmail(items) {
 // ─────────────────────────────────────────────────────────────────────────────
 module.exports = {
   sendEmail,
+  emailBase,   // exported so the escalation service can reuse the branded shell
   newPOEmail,
   statusChangedEmail,
   staleAlertEmail,

@@ -187,15 +187,16 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Internal server error' })
 })
 
+// DISABLED: replaced by new escalation system. See escalationCron.js
 // ── Progressive escalation summaries — once daily at 9am IST ──────────────────
-cron.schedule('0 9 * * *', async () => {
-  try {
-    const { checkStaleOrders } = require('./utils/staleChecker')
-    await checkStaleOrders()
-  } catch (e) {
-    console.error('[cron] stale checker error:', e)
-  }
-}, { timezone: 'Asia/Kolkata' })
+// cron.schedule('0 9 * * *', async () => {
+//   try {
+//     const { checkStaleOrders } = require('./utils/staleChecker')
+//     await checkStaleOrders()
+//   } catch (e) {
+//     console.error('[cron] stale checker error:', e)
+//   }
+// }, { timezone: 'Asia/Kolkata' })
 
 // ── Process-level safety nets — never exit on a stray async error ─────────────
 process.on('unhandledRejection', reason => {
@@ -234,5 +235,13 @@ app.listen(PORT, () => {
     }
   } else {
     console.log('[cron] BC sync scheduler NOT started (set BC_CRON_ENABLE=true to enable locally)')
+  }
+
+  // ── New 4-stage escalation email scheduler (9am + 6pm IST) ──────────────────
+  // Self-gated by ESCALATION_ENABLED; logs DISABLED and does nothing when unset.
+  try {
+    require('./utils/escalationCron').start()
+  } catch (e) {
+    console.error('[escalation-cron] failed to start:', e.message)
   }
 })
