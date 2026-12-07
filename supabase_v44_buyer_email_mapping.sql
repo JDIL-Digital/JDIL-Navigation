@@ -4,7 +4,7 @@
 --
 -- Adds an `email` column to bc_buyer_mapping and populates it for 9 buyers.
 -- Unmapped codes stay NULL and the escalation router falls back to
--- procurement@jindalmumbai.com + Pinto.
+-- purchase@jindalmumbai.com + Pinto.
 --
 -- WHAT THIS MIGRATION DOES:
 --   • 8 existing buyer codes get an email via UPDATE … FROM VALUES
@@ -14,7 +14,7 @@
 --     routing code 'AR-46', and the email added. Same person; the 'o' spelling
 --     was a typo. NO new row is inserted.
 --   • AP-31 is intentionally left unmapped — FORMER employee who left the
---     company; its POs route to procurement@jindalmumbai.com + Pinto fallback.
+--     company; its POs route to purchase@jindalmumbai.com + Pinto fallback.
 --   • No rows are INSERTed. Every statement is an idempotent UPDATE.
 --   • Fully safe to re-run (see idempotency notes on each block).
 --
@@ -37,7 +37,7 @@ ALTER TABLE public.bc_buyer_mapping
   ADD COLUMN IF NOT EXISTS email TEXT;
 
 COMMENT ON COLUMN public.bc_buyer_mapping.email IS
-  'Email of this buyer for escalation routing. NULL means fall back to procurement@jindalmumbai.com + Pinto.';
+  'Email of this buyer for escalation routing. NULL means fall back to purchase@jindalmumbai.com + Pinto.';
 
 -- ── 2. Set email on the 8 existing buyer rows (keyed on jdil_buyer_code) ──────
 --    UPDATE is idempotent; rows are matched by the routing key po_orders uses.

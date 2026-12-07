@@ -8,7 +8,7 @@ const PINTO   = 'minguel.pinto@jindalmumbai.com'   // vendor-side owner / fallba
 const MOORTHY = 'moorthy@jindalmumbai.com'         // logistics-side owner / fallback
 
 // ── New 4-stage escalation recipients (escalationService.js) ─────────────────
-const PROCUREMENT_COMMON = 'procurement@jindalmumbai.com'  // buyer-email fallback (unmapped / missing buyer)
+const PROCUREMENT_COMMON = 'purchase@jindalmumbai.com'  // buyer-email fallback (unmapped / missing buyer)
 const OPS_MANAGER        = 's.chakraborty@jindalmumbai.com' // Shekhar Chakraborty — Stage 4 CC
 const MINNU_ANAND        = 'minnu.anand@jindalmumbai.com'   // fallback Rig Manager for unmapped rigs
 
