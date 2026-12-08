@@ -1,4 +1,5 @@
 import { calcStatus } from './helpers'
+import { RIG_ALIAS } from './constants'
 
 // Shared PO filter state + logic used by the Purchase / Logistics / Rig pages.
 
@@ -31,7 +32,10 @@ export function hasActivePOFilters(f) {
 export function applyPOFilters(orders, f) {
   let r = orders
 
-  if (f.rig && f.rig !== 'all')             r = r.filter(o => o.rig_name === f.rig)
+  if (f.rig && f.rig !== 'all') {
+    const want = RIG_ALIAS[f.rig] ?? f.rig   // map abbreviated label → canonical DB rig_name
+    r = r.filter(o => o.rig_name === want)
+  }
   if (f.status && f.status !== 'all')       r = r.filter(o => calcStatus(o) === f.status)
   if (f.buyerCode && f.buyerCode !== 'all') r = r.filter(o => o.buyer_code === f.buyerCode)
 

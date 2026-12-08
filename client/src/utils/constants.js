@@ -25,6 +25,21 @@ export const PO_RIG_OPTIONS = [
 // Alias — always mirrors PO_RIG_OPTIONS so legacy imports keep working
 export const RIG_NAMES = PO_RIG_OPTIONS
 
+// Maps dropdown labels (abbreviations used in PO_RIG_OPTIONS) to the canonical
+// rig_name values that BC sync actually writes to po_orders. Used ONLY for
+// read-side filtering/matching — do NOT rename PO_RIG_OPTIONS or RIG_COORDINATES
+// keys, or new manual POs would be saved with the wrong rig_name. A label with
+// no entry here already matches the DB value verbatim.
+export const RIG_ALIAS = {
+  'MLU':               'Mud Logging Unit',
+  'Virtue 1 DD':       'Virtue 1 Dry Dock',
+  'Jindal Star DD':    'Jindal Star Dry Dock',
+  'Discovery 1 DD':    'Discovery 1 Dry Dock',
+  'Jindal Pioneer DD': 'Jindal Pioneer Dry Dock',
+  'Jindal Explorer DD':'Jindal Explorer Dry Dock',
+  'Jindal Supreme DD': 'Jindal Supreme Dry Dock',
+}
+
 // Buyer team codes. The last two are literal names (new joiners without an
 // official code yet) used as their temporary team_code — NOT typos.
 export const BUYER_CODES = [

@@ -270,6 +270,13 @@ function parseDate(bcDateString) {
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
   if (!m) { console.warn(`[bcTransform] parseDate: unrecognized date "${bcDateString}" → null`); return null }
   const [, y, mo, d] = m
+  // BC returns "0001-01-01" as an empty-date placeholder. Reject any year before
+  // 1900 so the placeholder is stored as NULL rather than a real-looking date
+  // (which would otherwise falsely trigger overdue/escalation logic).
+  if (Number(y) < 1900) {
+    console.warn(`[bcTransform] parseDate: placeholder/pre-1900 date "${bcDateString}" → null`)
+    return null
+  }
   const month = Number(mo), day = Number(d)
   if (month < 1 || month > 12 || day < 1 || day > 31) {
     console.warn(`[bcTransform] parseDate: out-of-range date "${bcDateString}" → null`)
