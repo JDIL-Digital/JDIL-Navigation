@@ -9,7 +9,8 @@ const MOORTHY = 'moorthy@jindalmumbai.com'         // logistics-side owner / fal
 
 // ── New 4-stage escalation recipients (escalationService.js) ─────────────────
 const PROCUREMENT_COMMON = 'purchase@jindalmumbai.com'  // buyer-email fallback (unmapped / missing buyer)
-const OPS_MANAGER        = 's.chakraborty@jindalmumbai.com' // Shekhar Chakraborty — Stage 4 CC
+const OPS_MANAGER        = 's.chakraborty@jindalmumbai.com' // Shekhar Chakraborty — Stage 4 CC for MAIN rigs
+const UMESH_THAKUR       = 'umesh.kishore.thakur@jindalmumbai.com' // Umesh Kishore Thakur — Stage 4 CC for DD + MLU rigs
 const MINNU_ANAND        = 'minnu.anand@jindalmumbai.com'   // fallback Rig Manager for unmapped rigs
 
 // ── Login domain restriction + whitelist exceptions ──────────────────────────
@@ -85,6 +86,36 @@ function getRigManagerEmail(jdilRigName) {
 }
 
 /**
+ * Ops category for a rig, used to route the Stage-4 Ops Manager CC.
+ * Case-sensitive match on the jdil_rig_name.
+ *   'Directional Drilling' → 'DD'
+ *   'Mud Logging Unit'     → 'MLU'
+ *   'Nagothane' or any name containing 'GEN' → 'GEN'
+ *   everything else (Supreme/Pioneer/Star/Discovery/Explorer/Virtue/Taloja,
+ *   Dry-Dock variants, …) → 'MAIN'
+ */
+function getOpsCategory(jdilRigName) {
+  const name = String(jdilRigName || '')
+  if (name === 'Directional Drilling') return 'DD'
+  if (name === 'Mud Logging Unit') return 'MLU'
+  if (name === 'Nagothane') return 'GEN'
+  if (name.includes('GEN')) return 'GEN'
+  return 'MAIN'
+}
+
+/**
+ * Stage-4 Ops Manager email for a category, or null when no Ops CC applies.
+ *   'MAIN'        → Shekhar Chakraborty (OPS_MANAGER)
+ *   'DD' | 'MLU'  → Umesh Kishore Thakur
+ *   'GEN'         → null (no Ops CC at Stage 4)
+ */
+function getOpsManagerForCategory(category) {
+  if (category === 'MAIN') return OPS_MANAGER
+  if (category === 'DD' || category === 'MLU') return UMESH_THAKUR
+  return null   // GEN (or anything unknown) → no Ops CC
+}
+
+/**
  * Progressive escalation ladder. Purely descriptive — the actual routing is
  * built in staleChecker.js. Exposed to the admin UI as read-only reference.
  * `minDays` is inclusive; a level applies when daysLate >= minDays and below
@@ -117,10 +148,11 @@ function levelForDays(daysLate) {
 
 module.exports = {
   PINTO, MOORTHY,
-  PROCUREMENT_COMMON, OPS_MANAGER, MINNU_ANAND,
+  PROCUREMENT_COMMON, OPS_MANAGER, UMESH_THAKUR, MINNU_ANAND,
   ALLOWED_DOMAIN, EMAIL_WHITELIST, isAllowedEmail,
   PURCHASE_STAGES, LOGISTICS_STAGES,
   RIG_MANAGERS, getRigManager,
   normalizeRigName, getRigManagerEmail,
+  getOpsCategory, getOpsManagerForCategory,
   ESCALATION_LEVELS, levelForDays,
 }

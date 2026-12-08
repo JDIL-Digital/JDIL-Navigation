@@ -18,7 +18,7 @@
 
 const { supabase } = require('./supabaseAdmin')
 const { sendEmail, emailBase } = require('./email')
-const { PINTO, PROCUREMENT_COMMON, OPS_MANAGER, MINNU_ANAND, getRigManagerEmail } = require('./constants')
+const { PINTO, PROCUREMENT_COMMON, MINNU_ANAND, getRigManagerEmail, getOpsCategory, getOpsManagerForCategory } = require('./constants')
 
 const MS_DAY = 86_400_000
 const IST_SHIFT_MS = 330 * 60_000   // IST = UTC+5:30, no DST
@@ -117,17 +117,19 @@ function resolveRigManager(rig_name) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 5. groupByBuyerAndStage — Map keyed by "buyer::rig::stage".
-//    (Incorporates the rig dimension so each email is one buyer + one rig + one
-//    stage, per the orchestrator refinement.)
+// 5. groupByBuyerAndStage — Map keyed by "buyer::stage" (Stages 1–3) or
+//    "buyer::4::opsCategory" (Stage 4). Stage 4 splits per Ops category so a
+//    buyer with mixed-category rigs gets a separate Stage-4 email per category
+//    (each CC'ing that category's Ops Manager). Stages 1–3 are one email/buyer.
 // ─────────────────────────────────────────────────────────────────────────────
 function groupByBuyerAndStage(pos) {
   const groups = new Map()
   for (const po of pos) {
     const stage = calculateStage(po.escalation_first_sent_at)
     const buyerKey = po.buyer_code || '∅'
-    const rigKey = po.rig_name || '∅'
-    const key = `${buyerKey}::${rigKey}::${stage}`
+    const key = stage === 4
+      ? `${buyerKey}::4::${getOpsCategory(po.rig_name)}`
+      : `${buyerKey}::${stage}`
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(po)
   }
@@ -135,17 +137,23 @@ function groupByBuyerAndStage(pos) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 6. buildEmailHtml — the branded HTML for one (buyer, rig, stage) email.
+// 6. buildEmailHtml — branded HTML for one (buyer, stage) email. Lists ALL of
+//    the buyer's overdue POs across every rig; the table carries a per-row Rig
+//    column. rigInfos is the deduped array of unique rig managers for the group.
 // ─────────────────────────────────────────────────────────────────────────────
-function buildEmailHtml(buyer, pos, stage, rigInfo) {
-  const rigName = pos[0] && pos[0].rig_name ? pos[0].rig_name : '-'
+function buildEmailHtml(buyer, pos, stage, rigInfos) {
+  const uniqueRigs = [...new Set(pos.map(p => p.rig_name).filter(Boolean))]
 
   const notes = []
   if (!buyer.isMapped) {
-    notes.push(`&#9888;&#65039; Buyer code '${esc(buyer.buyerName)}' is not mapped to a specific buyer email. Sending to common procurement address + Pinto Sir.`)
+    notes.push(`&#9888;&#65039; Buyer code '${esc(buyer.buyerName)}' is not mapped to a specific buyer email. Sending to the common purchase address (${esc(PROCUREMENT_COMMON)}).`)
   }
-  if (rigInfo.isFallback) {
-    notes.push(`&#9888;&#65039; Rig Manager for rig '${esc(rigName)}' is not specifically mapped. Minnu Anand is CC'd as fallback — please coordinate.`)
+  // Collect the rig names whose manager fell back to Minnu Anand.
+  const fallbackRigs = [...new Set((rigInfos || [])
+    .filter(r => r.isFallback)
+    .flatMap(r => [...(r.rigNames || [])]))]
+  if (fallbackRigs.length) {
+    notes.push(`&#9888;&#65039; Rig Manager${fallbackRigs.length > 1 ? 's' : ''} for ${fallbackRigs.map(r => `'${esc(r)}'`).join(', ')} ${fallbackRigs.length > 1 ? 'are' : 'is'} not specifically mapped. Minnu Anand is CC'd as fallback — please coordinate.`)
   }
   const notesHtml = notes.length
     ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px 16px;margin-bottom:18px">
@@ -164,6 +172,7 @@ function buildEmailHtml(buyer, pos, stage, rigInfo) {
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;font-weight:600;color:#111827;white-space:nowrap">${esc(po.po_number) || '-'}</td>
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;color:#374151;white-space:nowrap">${esc(po.mr_number) || '-'}</td>
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;color:#374151">${esc(po.vendor_name) || '-'}</td>
+      <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;color:#374151;white-space:nowrap">${esc(po.rig_name) || '-'}</td>
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;color:#374151">${esc(material)}</td>
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;color:#374151;white-space:nowrap">${fmtDate(po.po_date)}</td>
       <td style="padding:9px 12px;border-bottom:1px solid #fee2e2;font-size:12px;font-weight:700;color:#dc2626;text-align:center">${daysOverdue}d</td>
@@ -171,7 +180,7 @@ function buildEmailHtml(buyer, pos, stage, rigInfo) {
 
   const body = `
     <p style="margin:0 0 4px;font-size:16px;font-weight:700;color:#111827">Overdue POs &mdash; Stage ${stage} &mdash; Buyer: ${esc(buyer.buyerName)}</p>
-    <p style="margin:0 0 18px;font-size:13px;color:#6b7280">Rig: <strong>${esc(rigName)}</strong> &middot; ${pos.length} overdue PO${pos.length !== 1 ? 's' : ''} require${pos.length === 1 ? 's' : ''} action.</p>
+    <p style="margin:0 0 18px;font-size:13px;color:#6b7280">${pos.length} overdue PO${pos.length !== 1 ? 's' : ''} across ${uniqueRigs.length} rig${uniqueRigs.length !== 1 ? 's' : ''} require${pos.length === 1 ? 's' : ''} action.</p>
 
     ${notesHtml}
 
@@ -181,6 +190,7 @@ function buildEmailHtml(buyer, pos, stage, rigInfo) {
           <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">PO No</th>
           <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">MR No</th>
           <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">Vendor</th>
+          <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">Rig</th>
           <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">Material</th>
           <th style="padding:9px 12px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">PO Date</th>
           <th style="padding:9px 12px;text-align:center;font-size:10px;text-transform:uppercase;letter-spacing:0.5px;color:#7f1d1d;font-weight:600">Days Overdue</th>
@@ -201,20 +211,27 @@ function buildEmailHtml(buyer, pos, stage, rigInfo) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 7. buildRecipients — TO/CC lists by stage (with unmapped-buyer edge case).
+// 7. buildRecipients — TO/CC lists by stage. rigInfos is the deduped array of
+//    unique rig managers for the group. Stage 1 is buyer-only for EVERYONE
+//    (no Pinto CC, even for unmapped buyers — supersedes the earlier Rule 4).
+//    Stage 4 CCs the Ops Manager for opsCategory (MAIN→Shekhar, DD/MLU→Umesh
+//    Thakur, GEN→none).
 // ─────────────────────────────────────────────────────────────────────────────
-function buildRecipients(buyer, stage, rigInfo) {
+function buildRecipients(buyer, stage, rigInfos, opsCategory) {
+  const rigEmails = [...new Set((rigInfos || []).map(r => r.email).filter(Boolean))]
   let to, cc
   switch (stage) {
-    case 1: to = [buyer.email];                         cc = []; break
-    case 2: to = [buyer.email];                         cc = [PINTO]; break
-    case 3: to = [buyer.email, PINTO];                  cc = [rigInfo.email]; break
-    case 4: to = [buyer.email, PINTO, rigInfo.email];   cc = [OPS_MANAGER]; break
-    default: to = [buyer.email];                        cc = []
+    case 1: to = [buyer.email];                      cc = []; break
+    case 2: to = [buyer.email];                      cc = [PINTO]; break
+    case 3: to = [buyer.email, PINTO];               cc = [...rigEmails]; break
+    case 4: {
+      to = [buyer.email, PINTO, ...rigEmails]
+      const opsEmail = getOpsManagerForCategory(opsCategory)
+      cc = opsEmail ? [opsEmail] : []   // GEN → null → no Ops CC
+      break
+    }
+    default: to = [buyer.email];                     cc = []
   }
-  // Rule 4: an unmapped buyer always loops in Pinto, even at Stage 1.
-  if (!buyer.isMapped && !to.includes(PINTO) && !cc.includes(PINTO)) cc.push(PINTO)
-
   // De-dupe and ensure no address is in both TO and CC (TO wins).
   to = [...new Set(to.filter(Boolean))]
   cc = [...new Set(cc.filter(Boolean))].filter(a => !to.includes(a))
@@ -262,7 +279,7 @@ async function sendEscalationEmails() {
 
     const groups = groupByBuyerAndStage(candidates)
     const groupList = [...groups]
-    console.log(`[escalation] Processing ${groupList.length} buyer+rig+stage groups with 7s spacing (est. runtime: ~${groupList.length * 7}s)`)
+    console.log(`[escalation] Processing ${groupList.length} buyer+stage groups with 7s spacing (est. runtime: ~${groupList.length * 7}s)`)
 
     // Memoize buyer lookups (≈12 distinct buyers across many groups).
     const buyerCache = new Map()
@@ -274,12 +291,25 @@ async function sendEscalationEmails() {
 
     for (let gi = 0; gi < groupList.length; gi++) {
       const [key, pos] = groupList[gi]
-      const stage = Number(key.split('::').pop())
+      // Key is "buyer::stage" (Stages 1–3) or "buyer::4::opsCategory" (Stage 4).
+      const keyParts = key.split('::')
+      const stage = Number(keyParts[1])
+      const opsCategory = stage === 4 ? keyParts[2] : null
       const buyer = await resolveBuyerCached(pos[0].buyer_code)
-      const rigInfo = resolveRigManager(pos[0].rig_name)
-      const { to, cc } = buildRecipients(buyer, stage, rigInfo)
-      const subject = `Overdue POs — Stage ${stage} — ${buyer.buyerName}${pos[0].rig_name ? ` — ${pos[0].rig_name}` : ''}`
-      const html = buildEmailHtml(buyer, pos, stage, rigInfo)
+
+      // Deduped array of this buyer's unique rig managers across all their POs,
+      // each carrying the rig name(s) it covers (for the fallback note).
+      const rigManagerMap = new Map()   // email -> { email, isFallback, rigNames: Set }
+      for (const po of pos) {
+        const ri = resolveRigManager(po.rig_name)
+        if (!rigManagerMap.has(ri.email)) rigManagerMap.set(ri.email, { email: ri.email, isFallback: ri.isFallback, rigNames: new Set() })
+        if (po.rig_name) rigManagerMap.get(ri.email).rigNames.add(po.rig_name)
+      }
+      const rigInfos = [...rigManagerMap.values()]
+
+      const { to, cc } = buildRecipients(buyer, stage, rigInfos, opsCategory)
+      const subject = `Overdue POs — Stage ${stage} — ${buyer.buyerName}`
+      const html = buildEmailHtml(buyer, pos, stage, rigInfos)
 
       summary.emailsAttempted++
 
