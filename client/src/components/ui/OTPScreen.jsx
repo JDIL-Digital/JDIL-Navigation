@@ -21,6 +21,9 @@ function formatCountdown(ms) {
  *   loading     – show spinner / disable buttons
  *   error       – external error message (e.g. "Invalid code")
  *   darkTheme   – true to use dark-only colour classes (AdminLoginPage)
+ *   glass       – true to use the frosted-glass palette (LoginPage over the
+ *                 rig background): white text, translucent inputs, bright green
+ *                 accents. Takes precedence over darkTheme when set.
  */
 export default function OTPScreen({
   email,
@@ -30,6 +33,7 @@ export default function OTPScreen({
   loading = false,
   error = '',
   darkTheme = false,
+  glass = false,
 }) {
   const [digits, setDigits]           = useState(Array(OTP_LENGTH).fill(''))
   const [resendSec, setResendSec]     = useState(30)   // 30-second resend cooldown
@@ -137,21 +141,28 @@ export default function OTPScreen({
   }, [otpValue, loading, isLocked])
 
   // ── Dynamic classes ───────────────────────────────────────────────────────
-  const inputCls = darkTheme
+  const inputCls = glass
+    ? 'w-10 h-12 sm:w-12 sm:h-14 text-center text-xl font-bold rounded-lg bg-white/15 backdrop-blur-xl border border-white/30 text-white focus:outline-none focus:ring-2 focus:ring-white/40 focus:border-transparent transition-all duration-200 caret-transparent'
+    : darkTheme
     ? 'w-10 h-12 sm:w-12 sm:h-14 text-center text-xl font-bold rounded-lg border bg-gray-900 border-gray-700 text-gray-100 focus:outline-none focus:ring-2 focus:ring-jdil-green focus:border-transparent transition-colors caret-transparent'
     : 'w-10 h-12 sm:w-12 sm:h-14 text-center text-xl font-bold rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-jdil-green focus:border-transparent transition-colors caret-transparent'
 
-  const mutedCls  = darkTheme ? 'text-gray-500'                                                            : 'text-gray-500 dark:text-gray-400'
-  const labelCls  = darkTheme ? 'text-white'                                                               : 'text-gray-900 dark:text-gray-100'
-  const errorCls  = darkTheme ? 'bg-red-950/50 border border-red-800/60 text-red-400'                     : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400'
+  const mutedCls  = glass ? 'text-white/70'  : darkTheme ? 'text-gray-500'  : 'text-gray-500 dark:text-gray-400'
+  const labelCls  = glass ? 'text-white'     : darkTheme ? 'text-white'     : 'text-gray-900 dark:text-gray-100'
+  const errorCls  = glass ? 'bg-red-500/20 border border-red-300/40 text-red-50' : darkTheme ? 'bg-red-950/50 border border-red-800/60 text-red-400' : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400'
+
+  // Accent + link colours (bright green on glass, brand green otherwise)
+  const accentCls = glass ? 'text-green-300' : 'text-jdil-green'
+  const linkCls   = glass ? 'text-green-300 hover:text-green-200' : 'text-jdil-green hover:text-jdil-green-dark'
+  const iconWrapCls = glass ? 'bg-white/15 border border-white/30' : 'bg-jdil-green/10 border border-jdil-green/30'
 
   return (
     <div className="w-full">
 
       {/* Icon + heading */}
       <div className="flex flex-col items-center mb-6">
-        <div className="w-14 h-14 rounded-full bg-jdil-green/10 border border-jdil-green/30 flex items-center justify-center mb-4">
-          <svg className="w-6 h-6 text-jdil-green" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className={`w-14 h-14 rounded-full ${iconWrapCls} flex items-center justify-center mb-4`}>
+          <svg className={`w-6 h-6 ${accentCls}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
           </svg>
         </div>
@@ -159,7 +170,7 @@ export default function OTPScreen({
         <p className={`text-sm text-center ${mutedCls}`}>
           We sent a 6-digit verification code to
         </p>
-        <p className="text-sm font-medium text-jdil-green mt-0.5 break-all text-center">{email}</p>
+        <p className={`text-sm font-medium ${accentCls} mt-0.5 break-all text-center`}>{email}</p>
         <p className={`text-xs ${mutedCls} mt-1`}>
           {expirySec > 0 ? <>Code expires in <strong>{formatCountdown(expirySec * 1000)}</strong></> : 'Code expired — request a new one.'}
         </p>
@@ -203,7 +214,7 @@ export default function OTPScreen({
       <button
         onClick={() => canVerify && onVerify(otpValue)}
         disabled={!canVerify}
-        className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-jdil-green hover:bg-jdil-green-dark text-white font-medium text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed mb-4"
+        className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-jdil-green hover:bg-jdil-green-dark text-white font-medium text-sm transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed mb-4 ${glass ? 'shadow-lg shadow-green-700/30 hover:shadow-xl hover:shadow-green-700/40' : ''}`}
       >
         {loading && (
           <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
@@ -217,7 +228,7 @@ export default function OTPScreen({
         {resendSec > 0 ? (
           <span>
             Resend in{' '}
-            <strong className={darkTheme ? 'text-gray-400' : 'text-gray-600 dark:text-gray-300'}>
+            <strong className={glass ? 'text-white/80' : darkTheme ? 'text-gray-400' : 'text-gray-600 dark:text-gray-300'}>
               {resendSec}s
             </strong>
           </span>
@@ -225,7 +236,7 @@ export default function OTPScreen({
           <button
             onClick={handleResendClick}
             disabled={loading}
-            className="text-jdil-green hover:text-jdil-green-dark font-medium underline disabled:opacity-50"
+            className={`${linkCls} font-medium underline disabled:opacity-50`}
           >
             Resend code
           </button>
@@ -237,7 +248,7 @@ export default function OTPScreen({
         <button
           onClick={onBack}
           disabled={loading}
-          className={`text-sm ${mutedCls} hover:text-jdil-green transition-colors disabled:opacity-50`}
+          className={`text-sm ${mutedCls} ${glass ? 'hover:text-green-200' : 'hover:text-jdil-green'} transition-all duration-200 disabled:opacity-50`}
         >
           ← Back to login
         </button>

@@ -130,12 +130,19 @@ export default function LoginPage() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-950 dark:to-gray-900 px-4">
+    <div
+      className="relative min-h-screen flex items-center justify-center md:justify-start px-4 py-10 bg-cover bg-center bg-no-repeat"
+      style={{ backgroundImage: "url('/login-bg.jpg')" }}
+    >
+      {/* Overlay: flat + darker on mobile (card centers over it); on md+ a
+          left-dark → right-clear gradient that keeps the left-docked card
+          readable while letting the rig on the right breathe. */}
+      <div className="pointer-events-none absolute inset-0 bg-black/45 dark:bg-black/60 md:bg-transparent md:bg-gradient-to-r md:from-black/55 md:via-black/20 md:to-transparent md:dark:from-black/75 md:dark:via-black/40 md:dark:to-transparent" />
 
       {/* Theme toggle */}
       <button
         onClick={toggle}
-        className="fixed top-4 right-4 p-2 rounded-lg bg-white dark:bg-gray-800 shadow border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+        className="fixed top-4 right-4 z-20 p-2 rounded-full bg-white/10 backdrop-blur-xl shadow-lg border border-white/20 text-white hover:bg-white/20 transition-all duration-200"
         title="Toggle dark mode"
       >
         {dark ? (
@@ -149,9 +156,9 @@ export default function LoginPage() {
         )}
       </button>
 
-      <div className="w-full max-w-md">
+      <div className="relative z-10 w-full max-w-md md:ml-16 lg:ml-24 xl:ml-32">
         {idleBanner && (
-          <div className="mb-4 flex items-start justify-between gap-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/50 text-amber-800 dark:text-amber-300 text-sm rounded-lg px-4 py-3">
+          <div className="mb-4 flex items-start justify-between gap-3 bg-amber-50/90 dark:bg-amber-900/30 backdrop-blur-sm border border-amber-200/80 dark:border-amber-700/50 text-amber-800 dark:text-amber-200 text-sm rounded-lg px-4 py-3">
             <span>You were logged out due to inactivity. Please sign in again.</span>
             <button
               onClick={() => setIdleBanner(false)}
@@ -164,14 +171,19 @@ export default function LoginPage() {
             </button>
           </div>
         )}
-        <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-800 p-8">
+        <div className="relative overflow-hidden bg-white/10 dark:bg-slate-900/40 backdrop-blur-3xl rounded-3xl border border-white/30 dark:border-white/10 shadow-[0_25px_50px_-12px_rgba(0,0,0,0.45),inset_0_1px_0_0_rgba(255,255,255,0.35)] p-8">
+          {/* iOS-style top light highlight ("light hitting the glass from above") */}
+          <div className="pointer-events-none absolute inset-0 rounded-3xl bg-gradient-to-b from-white/15 via-transparent to-transparent" />
 
+          <div className="relative z-10">
           {/* Logo */}
           <div className="flex flex-col items-center mb-8">
-            <JDILLogo size="lg" />
-            <div className="mt-2 text-center">
-              <p className="text-base font-semibold text-gray-700 dark:text-gray-300 tracking-wide">Navigation</p>
-              <p className="text-xs text-gray-400 dark:text-gray-500">Material Tracking System</p>
+            <div className="bg-white/80 rounded-xl p-3 shadow-sm">
+              <JDILLogo size="lg" />
+            </div>
+            <div className="mt-3 text-center">
+              <p className="text-base font-bold text-white tracking-wide drop-shadow">Navigation</p>
+              <p className="text-xs text-white/80">Material Tracking System</p>
             </div>
           </div>
 
@@ -180,12 +192,12 @@ export default function LoginPage() {
               {/* ── Password form ── */}
               <form onSubmit={handleSubmit} className="space-y-5">
                 <div>
-                  <label className="label">Email Address</label>
+                  <label className="block text-sm font-medium text-white mb-1">Email Address</label>
                   <input
                     type="email"
                     value={email}
                     onChange={e => setEmail(e.target.value)}
-                    className="input-field"
+                    className="w-full px-3 py-2 rounded-xl bg-white/15 backdrop-blur-xl border border-white/25 text-white placeholder:text-white/60 focus:outline-none focus:ring-2 focus:ring-white/40 focus:border-transparent text-sm transition"
                     placeholder="you@jindalmumbai.com"
                     required
                     autoComplete="email"
@@ -193,13 +205,13 @@ export default function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="label">Password</label>
+                  <label className="block text-sm font-medium text-white mb-1">Password</label>
                   <div className="relative">
                     <input
                       type={showPwd ? 'text' : 'password'}
                       value={password}
                       onChange={e => setPassword(e.target.value)}
-                      className="input-field pr-10"
+                      className="w-full px-3 py-2 pr-10 rounded-xl bg-white/15 backdrop-blur-xl border border-white/25 text-white placeholder:text-white/60 focus:outline-none focus:ring-2 focus:ring-white/40 focus:border-transparent text-sm transition"
                       placeholder="••••••••"
                       required
                       autoComplete="current-password"
@@ -207,7 +219,7 @@ export default function LoginPage() {
                     <button
                       type="button"
                       onClick={() => setShowPwd(p => !p)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-white/70 hover:text-white"
                     >
                       {showPwd ? (
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -224,7 +236,7 @@ export default function LoginPage() {
                 </div>
 
                 <div className="text-right -mt-2">
-                  <Link to="/forgot-password" className="text-sm text-jdil-green hover:text-jdil-green-dark font-medium">
+                  <Link to="/forgot-password" className="text-sm text-green-300 hover:text-green-200 font-medium drop-shadow-sm">
                     Forgot password?
                   </Link>
                 </div>
@@ -238,7 +250,7 @@ export default function LoginPage() {
                 <button
                   type="submit"
                   disabled={loading}
-                  className="btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-base disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="btn-primary w-full flex items-center justify-center gap-2 py-2.5 text-base shadow-lg shadow-green-700/30 hover:shadow-xl hover:shadow-green-700/40 transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {loading && (
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
@@ -248,43 +260,43 @@ export default function LoginPage() {
 
                 {/* OTP alternative */}
                 <div className="flex items-center gap-3">
-                  <div className="flex-1 h-px bg-gray-200 dark:bg-gray-700" />
-                  <span className="text-xs text-gray-400 dark:text-gray-500">or</span>
-                  <div className="flex-1 h-px bg-gray-200 dark:bg-gray-700" />
+                  <div className="flex-1 h-px bg-white/20" />
+                  <span className="text-xs text-white/60">or</span>
+                  <div className="flex-1 h-px bg-white/20" />
                 </div>
                 <button
                   type="button"
                   onClick={handleSendOTP}
                   disabled={loading}
-                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-jdil-green/50 text-jdil-green font-medium text-sm hover:bg-jdil-green/5 transition-colors disabled:opacity-60"
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 backdrop-blur-xl border border-white/30 text-white font-medium text-sm hover:bg-white/25 transition-all duration-200 disabled:opacity-60"
                 >
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                   </svg>
                   Email me a 6-digit code
                 </button>
-                <p className="text-center text-xs text-gray-400 dark:text-gray-500">
+                <p className="text-center text-xs text-white/70">
                   Faster login: use the 6-digit code from your email instead of clicking a link.
                 </p>
               </form>
 
-              <p className="text-center text-sm text-gray-500 dark:text-gray-400 mt-6">
+              <p className="text-center text-sm text-white/80 mt-6">
                 Don't have an account?{' '}
-                <Link to="/register" className="text-jdil-green hover:text-jdil-green-dark font-medium">
+                <Link to="/register" className="text-green-300 hover:text-green-200 font-semibold">
                   Register
                 </Link>
               </p>
 
               {/* Divider + Admin login */}
               <div className="flex items-center gap-3 mt-6">
-                <div className="flex-1 h-px bg-gray-200 dark:bg-gray-700" />
-                <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">or</span>
-                <div className="flex-1 h-px bg-gray-200 dark:bg-gray-700" />
+                <div className="flex-1 h-px bg-white/20" />
+                <span className="text-xs text-white/60 shrink-0">or</span>
+                <div className="flex-1 h-px bg-white/20" />
               </div>
 
               <Link
                 to="/admin-login"
-                className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 hover:border-gray-400 dark:hover:border-gray-500 transition-colors"
+                className="mt-4 w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 backdrop-blur-xl border border-white/30 text-sm font-medium text-white hover:bg-white/25 transition-all duration-200"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
@@ -302,11 +314,13 @@ export default function LoginPage() {
               loading={otpLoading}
               error={otpError}
               darkTheme={false}
+              glass
             />
           )}
+          </div>
         </div>
 
-        <p className="text-center text-xs text-gray-400 dark:text-gray-600 mt-4">
+        <p className="text-center text-xs text-white/60 mt-4 drop-shadow">
           © {new Date().getFullYear()} Jindal Drilling &amp; Industries Ltd.
         </p>
       </div>
