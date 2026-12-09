@@ -5,11 +5,12 @@ import { fetchAllRows } from '../utils/supabaseHelpers'
 import { useAuth } from '../context/AuthContext'
 import useSilentRefresh from '../hooks/useSilentRefresh'
 import { calcStatus, calcReverseLogisticsStatus } from '../utils/helpers'
-import { PO_RIG_OPTIONS, OVERDUE_DAYS, LOGISTICS_LOCATION_GROUPS } from '../utils/constants'
+import { PO_RIG_OPTIONS, OVERDUE_DAYS, LOGISTICS_LOCATION_GROUPS, RIG_ALIAS } from '../utils/constants'
 import KPICard from '../components/ui/KPICard'
 import JDILLogo from '../components/ui/JDILLogo'
 import ReportsDropdown from '../components/ui/ReportsDropdown'
 import DashboardDrilldown from '../components/ui/DashboardDrilldown'
+import OverduePOsModal from '../components/ui/OverduePOsModal'
 import PODetailPanel from '../components/ui/PODetailPanel'
 
 // Stacked-bar segment colours for the Performance-by-Rig chart.
@@ -20,6 +21,16 @@ const RIG_BASES = [
   'Discovery 1', 'Virtue 1', 'Jindal Star', 'Jindal Explorer',
   'Jindal Pioneer', 'Jindal Supreme', 'Directional Drilling', 'MLU',
 ]
+
+// Reverse of RIG_ALIAS, restricted to bases we actually chart: maps a canonical
+// DB rig_name (lowercased) back to its RIG_BASES label. Needed because some DB
+// values don't share a prefix with the base label — e.g. 'Mud Logging Unit'
+// does not startWith 'MLU'. (DD variants already roll up via startsWith.)
+const CANONICAL_TO_BASE = Object.fromEntries(
+  Object.entries(RIG_ALIAS)
+    .filter(([base]) => RIG_BASES.includes(base))
+    .map(([base, canonical]) => [canonical.toLowerCase(), base])
+)
 
 const notDelivered = o => calcStatus(o) !== 'Delivered to Rig'
 
@@ -38,11 +49,22 @@ const IconFailed = <svg className="w-5 h-5" fill="none" stroke="currentColor" vi
 // lengths are comparable. Segments: Completed (green) / Pending (yellow) / Overdue (red).
 function pctOf(v, max) { return max > 0 ? `${(v / max) * 100}%` : '0%' }
 
-function HBar({ data }) {
+function HBar({ data, onOverdueClick }) {
   if (!data.some(d => d.total > 0)) {
     return <div className="flex items-center justify-center h-[220px] text-gray-400 text-sm">No line-item data</div>
   }
   const max = Math.max(1, ...data.map(d => d.total))
+  // Clickable "N Overdue" → opens the overdue PO list for this group.
+  const OverdueLink = ({ d, children }) => (
+    <button
+      type="button"
+      onClick={() => onOverdueClick?.(d)}
+      className="text-red-600 dark:text-red-400 font-semibold hover:underline focus:outline-none focus:underline"
+      title={`View ${d.overdue} overdue PO${d.overdue !== 1 ? 's' : ''} for ${d.name}`}
+    >
+      {children}
+    </button>
+  )
   return (
     <div className="space-y-4 pt-1">
       {data.map(d => (
@@ -51,7 +73,7 @@ function HBar({ data }) {
             <span className="font-medium text-gray-700 dark:text-gray-300 truncate">{d.name}</span>
             <span className="text-gray-500 dark:text-gray-400 shrink-0">
               {d.total} total
-              {d.overdue > 0 && <> · <span className="text-red-600 dark:text-red-400 font-semibold">{d.overdue} Overdue</span></>}
+              {d.overdue > 0 && <> · <OverdueLink d={d}>{d.overdue} Overdue</OverdueLink></>}
             </span>
           </div>
           <div
@@ -63,7 +85,7 @@ function HBar({ data }) {
             <div style={{ width: pctOf(d.overdue, d.total), background: PERF_COLORS.overdue }} />
           </div>
           <div className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">
-            {d.total} total ({d.pending} Pending · {d.delivered} Completed · {d.overdue} Overdue)
+            {d.total} total ({d.pending} Pending · {d.delivered} Completed · {d.overdue > 0 ? <OverdueLink d={d}>{d.overdue} Overdue</OverdueLink> : '0 Overdue'})
           </div>
         </div>
       ))}
@@ -79,6 +101,16 @@ function PerfLegend() {
         <span key={label} className="flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
           <span className="w-2.5 h-2.5 rounded-full inline-block" style={{ background: color }} />
           {label}
+          {label === 'Overdue' && (
+            <svg
+              className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500 cursor-help"
+              fill="none" stroke="currentColor" viewBox="0 0 24 24"
+              role="img" aria-label="Paused POs (admin-marked) are excluded from this count."
+            >
+              <title>Paused POs (admin-marked) are excluded from this count.</title>
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+          )}
         </span>
       ))}
     </div>
@@ -118,6 +150,7 @@ export default function Dashboard() {
   const [rigFilter, setRigFilter] = useState('all')
   const [activeDrill, setActiveDrill] = useState(null) // { group, key, title, predicate }
   const [selectedPO, setSelectedPO] = useState(null)
+  const [overdueGroup, setOverdueGroup] = useState(null) // { name, pos } for the overdue modal
 
   // ── Fetch ────────────────────────────────────────────────────────────────
   // silent=true → background refresh: keep existing content on screen, no spinner.
@@ -209,9 +242,11 @@ export default function Dashboard() {
   }, [filtered])
 
   // Classify one PO into delivered / overdue / pending (partitions the total).
+  // Paused POs (escalation_paused) are deliberately NOT overdue — they fall into
+  // 'pending', matching the escalation system which skips paused POs.
   const bucketOf = o => {
     if (calcStatus(o) === 'Delivered to Rig') return 'delivered'
-    if (o.po_date && new Date(o.po_date) < cutoff45) return 'overdue'
+    if (!o.escalation_paused && o.po_date && new Date(o.po_date) < cutoff45) return 'overdue'
     return 'pending'
   }
 
@@ -222,23 +257,29 @@ export default function Dashboard() {
     const codeToHub = {}
     Object.entries(LOGISTICS_LOCATION_GROUPS).forEach(([hub, codes]) => codes.forEach(c => { codeToHub[c] = hub }))
     const hubs = Object.keys(LOGISTICS_LOCATION_GROUPS)
-    const acc = Object.fromEntries(hubs.map(h => [h, { delivered: 0, pending: 0, overdue: 0 }]))
+    const acc = Object.fromEntries(hubs.map(h => [h, { delivered: 0, pending: 0, overdue: 0, overduePos: [] }]))
     filtered.forEach(o => {
       const hub = codeToHub[o.logistics_team_code]
       if (!hub) return
-      acc[hub][bucketOf(o)]++
+      const b = bucketOf(o)
+      acc[hub][b]++
+      if (b === 'overdue') acc[hub].overduePos.push(o)
     })
     return hubs.map(h => ({ name: h, ...acc[h], total: acc[h].delivered + acc[h].pending + acc[h].overdue }))
   }, [filtered, cutoff45])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Performance by Rig — PO COUNTS (delivered / pending / overdue) ────────────
   const rigPerf = useMemo(() => {
-    const acc = Object.fromEntries(RIG_BASES.map(b => [b, { delivered: 0, pending: 0, overdue: 0 }]))
+    const acc = Object.fromEntries(RIG_BASES.map(b => [b, { delivered: 0, pending: 0, overdue: 0, overduePos: [] }]))
     filtered.forEach(o => {
       const rig = (o.rig_name || '').toLowerCase()
-      const base = RIG_BASES.find(b => rig.startsWith(b.toLowerCase()))
-      if (!base) return
-      acc[base][bucketOf(o)]++
+      // Prefix match handles base rigs + " Dry Dock" variants; the alias fallback
+      // catches canonical names with no shared prefix (e.g. 'Mud Logging Unit' → 'MLU').
+      const base = RIG_BASES.find(b => rig.startsWith(b.toLowerCase())) || CANONICAL_TO_BASE[rig]
+      if (!base || !acc[base]) return
+      const b = bucketOf(o)
+      acc[base][b]++
+      if (b === 'overdue') acc[base].overduePos.push(o)
     })
     return RIG_BASES.map(b => ({ name: b, ...acc[b], total: acc[b].delivered + acc[b].pending + acc[b].overdue }))
       .filter(r => r.total > 0)
@@ -406,15 +447,24 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <div className="card p-4">
           <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-4">Performance of Logistics</h3>
-          <HBar data={logisticsPerf} />
+          <HBar data={logisticsPerf} onOverdueClick={d => setOverdueGroup({ name: d.name, pos: d.overduePos || [] })} />
           <PerfLegend />
         </div>
         <div className="card p-4">
           <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-4">Performance by Rig</h3>
-          <HBar data={rigPerf} />
+          <HBar data={rigPerf} onOverdueClick={d => setOverdueGroup({ name: d.name, pos: d.overduePos || [] })} />
           <PerfLegend />
         </div>
       </div>
+
+      {overdueGroup && (
+        <OverduePOsModal
+          title={`Overdue POs — ${overdueGroup.name}`}
+          pos={overdueGroup.pos}
+          onClose={() => setOverdueGroup(null)}
+          onRowClick={po => { setOverdueGroup(null); setSelectedPO(po) }}
+        />
+      )}
 
       {selectedPO && (
         <PODetailPanel
