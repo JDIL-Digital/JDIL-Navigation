@@ -119,6 +119,27 @@ function drawHeader(doc, reportTitle, subtitle, logoData) {
 }
 
 /**
+ * Thin gray band under the header showing the active rig / location / period
+ * scope the report was generated with. No-op (returns y unchanged) when there
+ * is no summary. Returns the new content-start y.
+ */
+function drawFilterSummary(doc, y, summary) {
+  if (!summary) return y
+  const pageW = doc.internal.pageSize.getWidth()
+  doc.setFillColor(237, 242, 247)
+  doc.rect(MARGIN, y, pageW - 2 * MARGIN, 6.5, 'F')
+  doc.setFillColor(...GREEN)
+  doc.rect(MARGIN, y, 2.5, 6.5, 'F')
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(7.5)
+  doc.setTextColor(71, 85, 105)
+  doc.text(`Filters —  ${summary}`, MARGIN + 5, y + 4.4)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(0, 0, 0)
+  return y + 9.5
+}
+
+/**
  * Material description for reports: prefer material_description_2 (where the
  * historical/import data lives), then the first line item's material (decorated
  * onto the order as _lineItemMaterial by the caller), then the legacy column.
@@ -808,7 +829,7 @@ export async function generateSinglePOReport(po, auditLog = [], lineItems = []) 
 // ══════════════════════════════════════════════════════════════════════════════
 //  REPORT 2 — WEEKLY SUMMARY
 // ══════════════════════════════════════════════════════════════════════════════
-export async function generateWeeklyReport(orders) {
+export async function generateWeeklyReport(orders, opts = {}) {
   const logoData = await getLogoData()
   const doc      = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
 
@@ -817,6 +838,7 @@ export async function generateWeeklyReport(orders) {
   const dateRange = `${formatDate(weekAgo.toISOString().slice(0, 10))} — ${formatDate(now.toISOString().slice(0, 10))}`
 
   let y = drawHeader(doc, 'Weekly Summary Report', dateRange, logoData)
+  y = drawFilterSummary(doc, y, opts.filterSummary)
 
   const weekOrders = orders.filter(o => {
     const d = new Date(o.po_date || o.updated_at || o.created_at)
@@ -883,7 +905,7 @@ export async function generateWeeklyReport(orders) {
 // ══════════════════════════════════════════════════════════════════════════════
 //  REPORT 3 — MONTHLY SUMMARY
 // ══════════════════════════════════════════════════════════════════════════════
-export async function generateMonthlyReport(orders) {
+export async function generateMonthlyReport(orders, opts = {}) {
   const logoData  = await getLogoData()
   const doc       = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
 
@@ -894,6 +916,7 @@ export async function generateMonthlyReport(orders) {
   const prevMonthName = `${MONTHS[(now.getMonth() + 11) % 12]} ${now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear()}`
 
   let y = drawHeader(doc, 'Monthly Summary Report', monthName, logoData)
+  y = drawFilterSummary(doc, y, opts.filterSummary)
 
   const monthOrders = orders.filter(o => { const d = new Date(o.po_date); return !isNaN(d) && d >= monthStart })
   const prevOrders  = orders.filter(o => { const d = new Date(o.po_date); return !isNaN(d) && d >= prevStart && d < monthStart })
@@ -997,7 +1020,7 @@ export async function generateMonthlyReport(orders) {
 // ══════════════════════════════════════════════════════════════════════════════
 //  REPORT 4 — QUARTERLY SUMMARY
 // ══════════════════════════════════════════════════════════════════════════════
-export async function generateQuarterlyReport(orders) {
+export async function generateQuarterlyReport(orders, opts = {}) {
   const logoData = await getLogoData()
   const doc      = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
 
@@ -1011,6 +1034,7 @@ export async function generateQuarterlyReport(orders) {
   const kpis    = periodKPIs(qOrders)
 
   let y = drawHeader(doc, 'Quarterly Summary Report', qLabel, logoData)
+  y = drawFilterSummary(doc, y, opts.filterSummary)
 
   y = drawKPIs(doc, [
     { label: 'POs This Quarter', value: kpis.created,   color: GREEN },
@@ -1118,4 +1142,107 @@ export async function generateQuarterlyReport(orders) {
 
   addFooters(doc)
   openPDF(doc, `JDIL_Navigation_${qLabel.replace(/ /g, '_')}.pdf`)
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  REPORT 5 — CUSTOM / ALL-TIME RANGE
+// ══════════════════════════════════════════════════════════════════════════════
+export async function generateCustomReport(orders, opts = {}) {
+  const logoData = await getLogoData()
+  const doc      = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+
+  const from = opts.from ? new Date(opts.from + 'T00:00:00') : null
+  const to   = opts.to   ? new Date(opts.to   + 'T23:59:59') : null
+  const rangeOrders = orders.filter(o => {
+    const d = new Date(o.po_date || o.updated_at || o.created_at)
+    if (isNaN(d)) return false
+    if (from && d < from) return false
+    if (to   && d > to)   return false
+    return true
+  })
+
+  const title     = opts.label || 'Custom Range'
+  const dateRange = from || to
+    ? `${opts.from ? formatDate(opts.from) : '…'} — ${opts.to ? formatDate(opts.to) : 'today'}`
+    : 'All Time'
+
+  let y = drawHeader(doc, `${title} Summary Report`, dateRange, logoData)
+  y = drawFilterSummary(doc, y, opts.filterSummary)
+
+  const kpis = periodKPIs(rangeOrders)
+  y = drawKPIs(doc, [
+    { label: 'POs in Range',     value: kpis.created,   color: GREEN },
+    { label: 'Delivered',        value: kpis.delivered, color: [16, 185, 129] },
+    { label: 'In Transit',       value: kpis.inTransit, color: [245, 158, 11] },
+    { label: 'Stale POs',        value: kpis.stale,     color: [239, 68, 68] },
+    { label: 'On-Time Delivery', value: kpis.onTimePct !== null ? `${kpis.onTimePct}%` : '—', color: GREEN },
+  ], y)
+
+  // ── Visual charts row ─────────────────────────────────────────────────────
+  y = sectionTitle(doc, 'VISUAL OVERVIEW', y)
+  y = drawChartsRow(doc,
+    getPipelineData(rangeOrders),
+    getDailyTrend(rangeOrders, 14),
+    getStatusDist(rangeOrders),
+    y
+  )
+
+  // ── Orders table ──────────────────────────────────────────────────────────
+  y = sectionTitle(doc, `ALL ORDERS (${rangeOrders.length})`, y)
+  doc.autoTable({
+    startY: y,
+    margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
+    head: [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'Status', 'PO Date', 'Promise Date', 'Days', 'GRAN Date']],
+    body: rangeOrders.map(o => [
+      o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—',
+      (reportMaterial(o) || '').substring(0, 32),
+      calcStatus(o), formatDate(o.po_date), formatDate(o.promised_ready_date),
+      `${daysElapsed(o.po_date)}d`, formatDate(o.delivered_to_rig_date),
+    ]),
+    theme: 'striped',
+    headStyles: { fillColor: GREEN, textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+    styles: { fontSize: 7.5, overflow: 'ellipsize', cellPadding: 2 },
+    columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 22 }, 5: { cellWidth: 32 } },
+  })
+  y = doc.lastAutoTable.finalY + 7
+
+  // ── Vendor performance ────────────────────────────────────────────────────
+  const vendors = vendorStats(rangeOrders)
+  if (vendors.length > 0) {
+    y = sectionTitle(doc, 'VENDOR PERFORMANCE', y)
+    doc.autoTable({
+      startY: y,
+      margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
+      head: [['#', 'Vendor', 'Total POs', 'Delivered', 'On-Time %', 'Avg Lead Time']],
+      body: vendors.map((v, i) => [i + 1, v.name, v.total, v.delivered, v.pct !== null ? `${v.pct}%` : '—', v.avgLead !== null ? `${v.avgLead} days` : '—']),
+      theme: 'grid',
+      headStyles: { fillColor: GREEN, textColor: 255, fontStyle: 'bold', fontSize: 8 },
+      styles: { fontSize: 8, cellPadding: 2.5 },
+      columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 75 } },
+    })
+  }
+
+  addFooters(doc)
+  openPDF(doc, `JDIL_Navigation_Report_${new Date().toISOString().slice(0, 10)}.pdf`)
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+//  PERIOD-DRIVEN DISPATCHER — one entry point for the Reports dropdown.
+//  periodMode: 'week' | 'month' | 'quarter' | 'custom' | 'all'
+//  Rig/location scoping is applied by the caller BEFORE passing `orders` here;
+//  `filterSummary` is printed in the header, `periodLabel` labels custom/all.
+// ══════════════════════════════════════════════════════════════════════════════
+export async function generateReport(orders, options = {}) {
+  const { periodMode = 'month', from = '', to = '', filterSummary = '', periodLabel = '' } = options
+  const opts = { filterSummary }
+  if (periodMode === 'week')    return generateWeeklyReport(orders, opts)
+  if (periodMode === 'month')   return generateMonthlyReport(orders, opts)
+  if (periodMode === 'quarter') return generateQuarterlyReport(orders, opts)
+  // custom / all → ranged report
+  return generateCustomReport(orders, {
+    from:  periodMode === 'all' ? '' : from,
+    to:    periodMode === 'all' ? '' : to,
+    label: periodMode === 'all' ? 'All Time' : (periodLabel || 'Custom Range'),
+    filterSummary,
+  })
 }

@@ -1,6 +1,8 @@
 import { PO_RIG_OPTIONS, PO_STATUSES, BUYER_CODES } from '../../utils/constants'
-import { emptyPOFilters, hasActivePOFilters } from '../../utils/poFilters'
+import { emptyPOFilters, hasActivePOFilters, activeFilterCount, LOCATION_HUBS } from '../../utils/poFilters'
 import VendorAutocomplete from './VendorAutocomplete'
+import MultiSelectDropdown from './MultiSelectDropdown'
+import PeriodSelector from './PeriodSelector'
 
 const DATE_FIELDS = [
   { value: 'po_date',              label: 'PO Date' },
@@ -21,6 +23,7 @@ const DATE_FIELDS = [
 export default function POFilterBar({ filters, onChange, showBuyerCode = false, total = 0, shown = 0, onExport }) {
   const set = (key, val) => onChange({ ...filters, [key]: val })
   const active = hasActivePOFilters(filters)
+  const count = activeFilterCount(filters)
 
   return (
     <div className="card p-3 mb-3 space-y-3">
@@ -46,24 +49,29 @@ export default function POFilterBar({ filters, onChange, showBuyerCode = false, 
         </button>
       </div>
 
-      {/* Row 2 — date range + field selector */}
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="flex items-center gap-2 flex-1">
-          <select className="input-field w-auto sm:w-44" value={filters.dateField} onChange={e => set('dateField', e.target.value)}>
-            {DATE_FIELDS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-          </select>
-          <input type="date" className="input-field" value={filters.dateFrom} onChange={e => set('dateFrom', e.target.value)} title="From" />
-          <span className="text-gray-400 text-sm">to</span>
-          <input type="date" className="input-field" value={filters.dateTo} onChange={e => set('dateTo', e.target.value)} title="To" />
-        </div>
+      {/* Row 2 — period (date field + Week/Month/Quarter/Custom/All) */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <select className="input-field w-auto sm:w-44" value={filters.dateField} onChange={e => set('dateField', e.target.value)} title="Date field the period applies to">
+          {DATE_FIELDS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+        </select>
+        <PeriodSelector value={filters.period} onChange={p => set('period', p)} />
       </div>
 
       {/* Row 3 — dropdown filters */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <select className="input-field" value={filters.rig} onChange={e => set('rig', e.target.value)}>
-          <option value="all">All Rigs / Locations</option>
-          {PO_RIG_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
-        </select>
+        <MultiSelectDropdown
+          label="All Rigs / Locations"
+          options={PO_RIG_OPTIONS}
+          selected={filters.rigs}
+          onChange={v => set('rigs', v)}
+        />
+
+        <MultiSelectDropdown
+          label="All Hubs"
+          options={LOCATION_HUBS}
+          selected={filters.locations}
+          onChange={v => set('locations', v)}
+        />
 
         <select className="input-field" value={filters.status} onChange={e => set('status', e.target.value)}>
           <option value="all">All Statuses</option>
@@ -77,7 +85,7 @@ export default function POFilterBar({ filters, onChange, showBuyerCode = false, 
           </select>
         )}
 
-        <div className={showBuyerCode ? '' : 'lg:col-span-2'}>
+        <div className={showBuyerCode ? 'sm:col-span-2 lg:col-span-4' : 'lg:col-span-1'}>
           <VendorAutocomplete
             value={filters.vendor}
             onChange={v => set('vendor', v)}
@@ -91,6 +99,7 @@ export default function POFilterBar({ filters, onChange, showBuyerCode = false, 
       <div className="flex items-center justify-between">
         <p className="text-xs text-gray-500 dark:text-gray-400">
           Showing <span className="font-semibold text-gray-700 dark:text-gray-300">{shown}</span> of {total} POs
+          {count > 0 && <span className="ml-2 text-jdil-green font-medium">· {count} filter{count !== 1 ? 's' : ''} active</span>}
         </p>
         {active && (
           <button

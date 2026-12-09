@@ -117,19 +117,23 @@ export default function DashboardDrilldown({ title, orders, onRowClick, onClose 
         />
         <input
           type="date"
-          value={filters.dateFrom}
-          onChange={e => set('dateFrom', e.target.value)}
+          value={filters.period?.from || ''}
+          onChange={e => set('period', { ...(filters.period || {}), mode: 'custom', from: e.target.value })}
           className="input-field text-xs"
           title="PO date from"
         />
         <input
           type="date"
-          value={filters.dateTo}
-          onChange={e => set('dateTo', e.target.value)}
+          value={filters.period?.to || ''}
+          onChange={e => set('period', { ...(filters.period || {}), mode: 'custom', to: e.target.value })}
           className="input-field text-xs"
           title="PO date to"
         />
-        <select value={filters.rig} onChange={e => set('rig', e.target.value)} className="input-field text-xs">
+        <select
+          value={filters.rigs?.[0] || 'all'}
+          onChange={e => set('rigs', e.target.value === 'all' ? [] : [e.target.value])}
+          className="input-field text-xs"
+        >
           <option value="all">All Rigs</option>
           {PO_RIG_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
         </select>

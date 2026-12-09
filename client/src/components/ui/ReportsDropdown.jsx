@@ -1,65 +1,28 @@
 /**
  * ReportsDropdown — Dashboard "Reports" button for admin & csuite.
- * Fetches a fresh complete dataset from Supabase before generating each
- * report so the output is always unfiltered and up-to-date.
+ *
+ * Period-driven: one "Generate PDF" action whose window is chosen by the Period
+ * selector (Week / Month / Quarter / Custom / All). The report inherits the
+ * Dashboard's active rig + location filters (passed via `filters`), so the PDF
+ * is scoped to whatever the user is looking at. Data is fetched fresh on every
+ * click. Reports default to Month (the Dashboard itself defaults to All).
  */
 
 import { useState, useRef, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { fetchAllRows } from '../../utils/supabaseHelpers'
 import { useAuth } from '../../context/AuthContext'
-import {
-  generateWeeklyReport,
-  generateMonthlyReport,
-  generateQuarterlyReport,
-} from '../../utils/pdfReports'
+import { emptyPOFilters, applyPOFilters, describeFilters, resolvePeriod } from '../../utils/poFilters'
+import { generateReport } from '../../utils/pdfReports'
+import PeriodSelector from './PeriodSelector'
 
-const REPORT_TYPES = [
-  {
-    key:   'weekly',
-    label: 'Weekly Summary',
-    desc:  'Last 7 days — KPIs, orders & vendor perf.',
-    fn:    generateWeeklyReport,
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-      </svg>
-    ),
-  },
-  {
-    key:   'monthly',
-    label: 'Monthly Summary',
-    desc:  'Current month + month-over-month comparison.',
-    fn:    generateMonthlyReport,
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-      </svg>
-    ),
-  },
-  {
-    key:   'quarterly',
-    label: 'Quarterly Summary',
-    desc:  'Current quarter — trends, rigs & vendors.',
-    fn:    generateQuarterlyReport,
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z" />
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-          d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z" />
-      </svg>
-    ),
-  },
-]
-
-export default function ReportsDropdown() {
+export default function ReportsDropdown({ filters }) {
   const { profile } = useAuth()
-  const [open, setOpen]           = useState(false)
-  const [generating, setGenerating] = useState(null) // key of the report being generated
-  const [error, setError]           = useState('')
+  const [open, setOpen]       = useState(false)
+  const [busy, setBusy]       = useState(false)
+  const [error, setError]     = useState('')
+  // Reports default to Month (scoped), independent of the Dashboard's period.
+  const [period, setPeriod]   = useState({ mode: 'month', from: '', to: '' })
   const wrapperRef = useRef(null)
 
   // Only admin and csuite can generate reports
@@ -68,22 +31,23 @@ export default function ReportsDropdown() {
   // Close dropdown on outside click
   useEffect(() => {
     function handleClickOutside(e) {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
-        setOpen(false)
-      }
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target)) setOpen(false)
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  async function handleGenerate(report) {
-    setGenerating(report.key)
+  // Rig/location inherited from the Dashboard filter bar (period comes from here).
+  const rigs      = filters?.rigs      || []
+  const locations = filters?.locations || []
+
+  async function handleGenerate() {
+    setBusy(true)
     setError('')
     setOpen(false)
     try {
-      // Always fetch a FRESH, complete dataset on every click — never cached.
-      // Line items are fetched too so reports can fall back to a line item's
-      // material description when material_description_2 is empty.
+      // Always fetch a FRESH, complete dataset — never cached. Line items are
+      // fetched too so reports can fall back to a line item's material.
       const [ordersRes, itemsRes] = await Promise.allSettled([
         fetchAllRows(supabase.from('po_orders').select('*').order('po_date', { ascending: false })),
         fetchAllRows(supabase.from('po_line_items').select('po_id, material_description, created_at').order('created_at', { ascending: true })),
@@ -93,53 +57,60 @@ export default function ReportsDropdown() {
       if (itemsRes.status === 'rejected') console.warn('Report line-items fetch failed (non-critical):', itemsRes.reason?.message)
       const items = itemsRes.status === 'fulfilled' ? itemsRes.value : []
 
-      // First (earliest) line item material per PO.
       const firstMaterialByPo = new Map()
       for (const it of (items || [])) {
         if (!firstMaterialByPo.has(it.po_id) && it.material_description) {
           firstMaterialByPo.set(it.po_id, it.material_description)
         }
       }
-      const decorated = (orders || []).map(o => ({
-        ...o,
-        _lineItemMaterial: firstMaterialByPo.get(o.id) || '',
-      }))
+      const decorated = (orders || []).map(o => ({ ...o, _lineItemMaterial: firstMaterialByPo.get(o.id) || '' }))
 
-      await report.fn(decorated)
+      // Scope by the inherited rig + location filters (period handled by the report).
+      const scoped = applyPOFilters(decorated, { ...emptyPOFilters(), rigs, locations })
+
+      // Summary printed in the PDF header reflects rig/location + the chosen period.
+      const filterSummary = describeFilters({ ...emptyPOFilters(), rigs, locations, period })
+
+      await generateReport(scoped, {
+        periodMode:  period.mode,
+        from:        period.from,
+        to:          period.to,
+        periodLabel: resolvePeriod(period).label,
+        filterSummary,
+      })
     } catch (e) {
-      console.error(`Report generation error (${report.key}):`, e)
+      console.error('Report generation error:', e)
       setError(`Failed to generate report: ${e.message}`)
     }
-    setGenerating(null)
+    setBusy(false)
   }
 
-  const isBusy = generating !== null
+  const scopeBits = []
+  if (rigs.length)      scopeBits.push(`${rigs.length} rig${rigs.length !== 1 ? 's' : ''}`)
+  if (locations.length) scopeBits.push(`${locations.length} hub${locations.length !== 1 ? 's' : ''}`)
+  const scopeText = scopeBits.length ? scopeBits.join(' · ') : 'All rigs & hubs'
 
   return (
     <div ref={wrapperRef} className="relative">
       {/* Trigger button */}
       <button
-        onClick={() => { if (!isBusy) setOpen(o => !o) }}
-        disabled={isBusy}
+        onClick={() => { if (!busy) setOpen(o => !o) }}
+        disabled={busy}
         className="btn-primary flex items-center gap-2 text-sm py-2 shrink-0 disabled:opacity-70"
       >
-        {isBusy ? (
+        {busy ? (
           <>
             <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
             Generating…
           </>
         ) : (
           <>
-            {/* Document stack icon */}
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                 d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
             Reports
-            <svg
-              className={`w-3 h-3 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
-              fill="none" stroke="currentColor" viewBox="0 0 24 24"
-            >
+            <svg className={`w-3 h-3 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" />
             </svg>
           </>
@@ -155,51 +126,40 @@ export default function ReportsDropdown() {
       )}
 
       {/* Dropdown panel */}
-      {open && !isBusy && (
-        <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 z-50 overflow-hidden">
-          {/* Panel header */}
+      {open && !busy && (
+        <div className="absolute right-0 mt-2 w-80 bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 z-50 overflow-hidden">
           <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-            <p className="text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">
-              Generate Report
-            </p>
-            <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
-              Opens in new tab · PDF format
-            </p>
+            <p className="text-xs font-semibold text-gray-700 dark:text-gray-300 uppercase tracking-wider">Generate Report</p>
+            <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">Opens in new tab · PDF format</p>
           </div>
 
-          {/* Report options */}
-          <div className="py-1">
-            {REPORT_TYPES.map(report => (
-              <button
-                key={report.key}
-                onClick={() => handleGenerate(report)}
-                className="w-full text-left px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-start gap-3 group"
-              >
-                <span className="shrink-0 mt-0.5 text-jdil-green group-hover:scale-110 transition-transform">
-                  {report.icon}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-gray-800 dark:text-gray-200 group-hover:text-jdil-green transition-colors">
-                    {report.label}
-                  </p>
-                  <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
-                    {report.desc}
-                  </p>
-                </div>
-                <svg className="w-3.5 h-3.5 shrink-0 mt-1 text-gray-300 dark:text-gray-600 group-hover:text-jdil-green transition-colors"
-                  fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </button>
-            ))}
+          <div className="px-4 py-3 space-y-3">
+            {/* Period */}
+            <div>
+              <label className="block text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1.5">Period</label>
+              <PeriodSelector value={period} onChange={setPeriod} />
+            </div>
+
+            {/* Inherited scope */}
+            <div className="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/50 rounded-lg px-3 py-2">
+              <span className="font-medium text-gray-600 dark:text-gray-300">Scope (from Dashboard filters):</span> {scopeText}
+            </div>
+
+            <button
+              onClick={handleGenerate}
+              className="btn-primary w-full justify-center text-sm py-2 flex items-center gap-2"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+              Generate PDF
+            </button>
           </div>
 
-          {/* Footer note */}
           <div className="px-4 py-2.5 border-t border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50">
             <p className="text-[10px] text-gray-400 dark:text-gray-500 flex items-center gap-1.5">
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
               Data is fetched fresh each time. Single-PO reports are available from the PO detail panel.
             </p>

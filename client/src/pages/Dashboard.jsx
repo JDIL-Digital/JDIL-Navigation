@@ -6,11 +6,14 @@ import { useAuth } from '../context/AuthContext'
 import useSilentRefresh from '../hooks/useSilentRefresh'
 import { calcStatus, calcReverseLogisticsStatus } from '../utils/helpers'
 import { PO_RIG_OPTIONS, OVERDUE_DAYS, LOGISTICS_LOCATION_GROUPS, RIG_ALIAS } from '../utils/constants'
+import { emptyPOFilters, applyPOFilters, hasActivePOFilters, activeFilterCount, LOCATION_HUBS } from '../utils/poFilters'
 import KPICard from '../components/ui/KPICard'
 import JDILLogo from '../components/ui/JDILLogo'
 import ReportsDropdown from '../components/ui/ReportsDropdown'
 import DashboardDrilldown from '../components/ui/DashboardDrilldown'
 import OverduePOsModal from '../components/ui/OverduePOsModal'
+import MultiSelectDropdown from '../components/ui/MultiSelectDropdown'
+import PeriodSelector from '../components/ui/PeriodSelector'
 import PODetailPanel from '../components/ui/PODetailPanel'
 
 // Stacked-bar segment colours for the Performance-by-Rig chart.
@@ -147,7 +150,9 @@ export default function Dashboard() {
   const [rlJobs, setRlJobs]       = useState([])
   const [loading, setLoading]     = useState(true)
   const initialLoadRef            = useRef(false)   // becomes true after the first fetch
-  const [rigFilter, setRigFilter] = useState('all')
+  // Multi-select rig/location + period filter state. Default period mode 'all'
+  // preserves the previous "show everything" behaviour on the Dashboard.
+  const [filters, setFilters] = useState(emptyPOFilters())
   const [activeDrill, setActiveDrill] = useState(null) // { group, key, title, predicate }
   const [selectedPO, setSelectedPO] = useState(null)
   const [overdueGroup, setOverdueGroup] = useState(null) // { name, pos } for the overdue modal
@@ -186,11 +191,11 @@ export default function Dashboard() {
   // Silent background refresh every 5 min so new POs / edits appear without a flash.
   useSilentRefresh(() => load({ silent: true }), 5 * 60 * 1000)
 
-  // ── Rig-scoped dataset ──────────────────────────────────────────────────────
-  const filtered = useMemo(
-    () => (rigFilter === 'all' ? orders : orders.filter(o => o.rig_name === rigFilter)),
-    [orders, rigFilter]
-  )
+  // ── Filtered dataset (rig + location hub + period) ───────────────────────────
+  // Every KPI card, pill and chart derives from `filtered`, so the whole
+  // Dashboard reacts to the filter bar. applyPOFilters maps rig labels via
+  // RIG_ALIAS and locations via the logistics-hub mapping.
+  const filtered = useMemo(() => applyPOFilters(orders, filters), [orders, filters])
 
   // Date thresholds (local midnight).
   const { today, cutoff45 } = useMemo(() => {
@@ -338,12 +343,6 @@ export default function Dashboard() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {profile?.role !== 'rig' && (
-            <select value={rigFilter} onChange={e => setRigFilter(e.target.value)} className="input-field w-48">
-              <option value="all">All Rigs</option>
-              {PO_RIG_OPTIONS.map(r => <option key={r} value={r}>{r}</option>)}
-            </select>
-          )}
           <button
             onClick={load}
             className="btn-secondary p-2"
@@ -354,9 +353,48 @@ export default function Dashboard() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
             </svg>
           </button>
-          <ReportsDropdown />
+          <ReportsDropdown filters={filters} />
         </div>
       </div>
+
+      {/* ── Filter bar (rig + location hub + period) ── */}
+      {profile?.role !== 'rig' && (
+        <div className="card p-3 flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
+            <MultiSelectDropdown
+              label="All Rigs / Locations"
+              options={PO_RIG_OPTIONS}
+              selected={filters.rigs}
+              onChange={v => setFilters(f => ({ ...f, rigs: v }))}
+            />
+            <MultiSelectDropdown
+              label="All Hubs"
+              options={LOCATION_HUBS}
+              selected={filters.locations}
+              onChange={v => setFilters(f => ({ ...f, locations: v }))}
+            />
+            <PeriodSelector value={filters.period} onChange={p => setFilters(f => ({ ...f, period: p }))} />
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {activeFilterCount(filters) > 0 && (
+              <span className="text-xs font-medium text-jdil-green">
+                {activeFilterCount(filters)} filter{activeFilterCount(filters) !== 1 ? 's' : ''} active
+              </span>
+            )}
+            {hasActivePOFilters(filters) && (
+              <button
+                onClick={() => setFilters(emptyPOFilters())}
+                className="text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-jdil-green flex items-center gap-1"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                Clear filters
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── 5 KPI cards (clickable → inline list) ── */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">

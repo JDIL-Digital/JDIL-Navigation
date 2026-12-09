@@ -59,7 +59,7 @@ export default function PurchaseOrders() {
   useEffect(() => {
     const f   = searchParams.get('filter')
     const rig = searchParams.get('rig')
-    if (rig) setFilters(prev => ({ ...prev, rig }))
+    if (rig) setFilters(prev => ({ ...prev, rigs: [rig] }))
     if (f && QUICK_FILTERS[f]) setQuickFilter({ key: f, ...QUICK_FILTERS[f] })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
