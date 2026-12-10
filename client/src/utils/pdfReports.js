@@ -826,6 +826,31 @@ export async function generateSinglePOReport(po, auditLog = [], lineItems = []) 
   openPDF(doc, `JDIL_Navigation_PO_${(po.po_number || 'detail').replace(/\//g, '-')}_${new Date().toISOString().slice(0, 10)}.pdf`)
 }
 
+// ── Shared "all orders" table layout ───────────────────────────────────────────
+// Landscape A4 (277mm usable). "Promise Date" dropped (97% empty in the data);
+// its width was redistributed to PO#/MR#/Rig and the flexible Material column.
+// Index 4 (Material) has NO fixed width → autoTable gives it the remainder and
+// it wraps (overflow 'linebreak'). Days shows '—' when po_date is null.
+const ORDERS_HEAD = [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'Status', 'PO Date', 'Days', 'GRAN Date']]
+const ordersRow = o => [
+  o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—',
+  (reportMaterial(o) || '').substring(0, 90),
+  calcStatus(o), formatDate(o.po_date),
+  o.po_date ? `${daysElapsed(o.po_date)}d` : '—',
+  formatDate(o.delivered_to_rig_date),
+]
+const ORDERS_COLSTYLES = {
+  0: { cellWidth: 30 },                     // PO #  (fits 20-char numbers)
+  1: { cellWidth: 32 },                     // MR #  (fits 24-char numbers)
+  2: { cellWidth: 30 },                     // Rig   (fits "Jindal Explorer Dry Dock")
+  3: { cellWidth: 32 },                     // Vendor (ellipsize)
+  4: { overflow: 'linebreak' },             // Material — flexible remainder, wraps
+  5: { cellWidth: 26 },                     // Status
+  6: { cellWidth: 17, halign: 'center' },   // PO Date
+  7: { cellWidth: 12, halign: 'center' },   // Days
+  8: { cellWidth: 17, halign: 'center' },   // GRAN Date
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  REPORT 2 — WEEKLY SUMMARY
 // ══════════════════════════════════════════════════════════════════════════════
@@ -868,17 +893,12 @@ export async function generateWeeklyReport(orders, opts = {}) {
   doc.autoTable({
     startY: y,
     margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
-    head: [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'Status', 'PO Date', 'Promise Date', 'Days', 'GRAN Date']],
-    body: weekOrders.map(o => [
-      o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—',
-      (reportMaterial(o) || '').substring(0, 32),
-      calcStatus(o), formatDate(o.po_date), formatDate(o.promised_ready_date),
-      `${daysElapsed(o.po_date)}d`, formatDate(o.delivered_to_rig_date),
-    ]),
+    head: ORDERS_HEAD,
+    body: weekOrders.map(ordersRow),
     theme: 'striped',
     headStyles: { fillColor: GREEN, textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
     styles: { fontSize: 7.5, overflow: 'ellipsize', cellPadding: 2 },
-    columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 22 }, 5: { cellWidth: 32 } },
+    columnStyles: ORDERS_COLSTYLES,
   })
   y = doc.lastAutoTable.finalY + 7
 
@@ -984,16 +1004,12 @@ export async function generateMonthlyReport(orders, opts = {}) {
   doc.autoTable({
     startY: y,
     margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
-    head: [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'Status', 'PO Date', 'Promise Date', 'Days', 'GRAN Date']],
-    body: monthOrders.map(o => [
-      o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—',
-      (reportMaterial(o) || '').substring(0, 30), calcStatus(o),
-      formatDate(o.po_date), formatDate(o.promised_ready_date), `${daysElapsed(o.po_date)}d`, formatDate(o.delivered_to_rig_date),
-    ]),
+    head: ORDERS_HEAD,
+    body: monthOrders.map(ordersRow),
     theme: 'striped',
     headStyles: { fillColor: GREEN, textColor: 255, fontStyle: 'bold', fontSize: 7 },
     styles: { fontSize: 7, overflow: 'ellipsize', cellPadding: 2 },
-    columnStyles: { 0: { cellWidth: 22 }, 1: { cellWidth: 22 }, 5: { cellWidth: 30 } },
+    columnStyles: ORDERS_COLSTYLES,
   })
   y = doc.lastAutoTable.finalY + 7
 
@@ -1132,11 +1148,20 @@ export async function generateQuarterlyReport(orders, opts = {}) {
       startY: y,
       margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
       head: [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'PO Date', 'Days Open', 'Status']],
-      body: staleList.map(o => [o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—', (reportMaterial(o) || '').substring(0, 35), formatDate(o.po_date), `${daysElapsed(o.po_date)}d`, calcStatus(o)]),
+      body: staleList.map(o => [o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—', (reportMaterial(o) || '').substring(0, 90), formatDate(o.po_date), o.po_date ? `${daysElapsed(o.po_date)}d` : '—', calcStatus(o)]),
       theme: 'striped',
       headStyles: { fillColor: [185, 28, 28], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
       styles: { fontSize: 7.5, overflow: 'ellipsize', cellPadding: 2 },
-      columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 22 }, 6: { cellWidth: 18, halign: 'center' }, 7: { cellWidth: 30 } },
+      columnStyles: {
+        0: { cellWidth: 30 },                     // PO #
+        1: { cellWidth: 32 },                     // MR #
+        2: { cellWidth: 30 },                     // Rig
+        3: { cellWidth: 32 },                     // Vendor
+        4: { overflow: 'linebreak' },             // Material — flexible, wraps
+        5: { cellWidth: 17, halign: 'center' },   // PO Date
+        6: { cellWidth: 16, halign: 'center' },   // Days Open
+        7: { cellWidth: 26 },                     // Status
+      },
     })
   }
 
@@ -1192,17 +1217,12 @@ export async function generateCustomReport(orders, opts = {}) {
   doc.autoTable({
     startY: y,
     margin: { left: MARGIN, right: MARGIN, top: HEADER_H + 8, bottom: 15 },
-    head: [['PO #', 'MR #', 'Rig', 'Vendor', 'Material Description', 'Status', 'PO Date', 'Promise Date', 'Days', 'GRAN Date']],
-    body: rangeOrders.map(o => [
-      o.po_number || '—', o.mr_number || '—', o.rig_name || '—', o.vendor_name || '—',
-      (reportMaterial(o) || '').substring(0, 32),
-      calcStatus(o), formatDate(o.po_date), formatDate(o.promised_ready_date),
-      `${daysElapsed(o.po_date)}d`, formatDate(o.delivered_to_rig_date),
-    ]),
+    head: ORDERS_HEAD,
+    body: rangeOrders.map(ordersRow),
     theme: 'striped',
     headStyles: { fillColor: GREEN, textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
     styles: { fontSize: 7.5, overflow: 'ellipsize', cellPadding: 2 },
-    columnStyles: { 0: { cellWidth: 24 }, 1: { cellWidth: 22 }, 5: { cellWidth: 32 } },
+    columnStyles: ORDERS_COLSTYLES,
   })
   y = doc.lastAutoTable.finalY + 7
 
@@ -1245,4 +1265,36 @@ export async function generateReport(orders, options = {}) {
     label: periodMode === 'all' ? 'All Time' : (periodLabel || 'Custom Range'),
     filterSummary,
   })
+}
+
+// Returns the "all orders" rows a report of `periodMode` would show — the SAME
+// window each PDF engine applies — so the Excel export matches the PDF exactly.
+// Week/Custom fall back to updated_at (like the engines); Month/Quarter are
+// calendar-anchored on po_date; All returns everything.
+export function reportRowsForPeriod(orders, periodMode = 'month', from = '', to = '') {
+  const now = new Date()
+  if (periodMode === 'week') {
+    const w = new Date(now); w.setDate(w.getDate() - 7)
+    return orders.filter(o => { const d = new Date(o.po_date || o.updated_at); return !isNaN(d) && d >= w })
+  }
+  if (periodMode === 'month') {
+    const s = new Date(now.getFullYear(), now.getMonth(), 1)
+    return orders.filter(o => { const d = new Date(o.po_date); return !isNaN(d) && d >= s })
+  }
+  if (periodMode === 'quarter') {
+    const s = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1)
+    return orders.filter(o => { const d = new Date(o.po_date); return !isNaN(d) && d >= s })
+  }
+  if (periodMode === 'custom') {
+    const f = from ? new Date(from + 'T00:00:00') : null
+    const t = to   ? new Date(to   + 'T23:59:59') : null
+    return orders.filter(o => {
+      const d = new Date(o.po_date || o.updated_at)
+      if (isNaN(d)) return false
+      if (f && d < f) return false
+      if (t && d > t) return false
+      return true
+    })
+  }
+  return orders.slice()   // 'all'
 }

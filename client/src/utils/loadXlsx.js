@@ -42,6 +42,51 @@ export async function exportToExcel(rows, filename, sheetName = 'Sheet1') {
 }
 
 /**
+ * Writes a styled report workbook: a few title/summary rows, a blank row, a
+ * header row, then data — with real Date cells (sortable/filterable) and
+ * auto-fit column widths. Built on aoa_to_sheet so the preamble can precede the
+ * table.
+ *
+ * @param {object}   opts
+ * @param {object[]} opts.rows        — data rows
+ * @param {string}   opts.filename
+ * @param {string}   opts.sheetName
+ * @param {string[]} opts.titleLines  — lines printed above the table (title, filter summary, timestamp)
+ * @param {Array<{header:string, get:(row)=>any}>} opts.columns
+ *        get() may return a Date (→ real date cell), number, or string.
+ */
+export async function exportReportToExcel({ rows, filename, sheetName = 'Report', titleLines = [], columns }) {
+  const XLSX = await loadXlsx()
+
+  const aoa = []
+  titleLines.forEach(line => aoa.push([line]))
+  if (titleLines.length) aoa.push([])            // blank spacer row
+  aoa.push(columns.map(c => c.header))           // header row
+  rows.forEach(r => aoa.push(columns.map(c => {
+    const v = c.get(r)
+    return v == null ? '' : v                    // Date | number | string | ''
+  })))
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true, dateNF: 'dd-mm-yyyy' })
+
+  // Auto-fit: width = longest cell in the column (dates count as 10 chars),
+  // clamped to a sensible range.
+  ws['!cols'] = columns.map(c => {
+    let max = String(c.header).length
+    for (const r of rows) {
+      const v = c.get(r)
+      const len = v instanceof Date ? 10 : String(v ?? '').length
+      if (len > max) max = len
+    }
+    return { wch: Math.min(Math.max(max + 2, 8), 60) }
+  })
+
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31))
+  XLSX.writeFile(wb, filename)
+}
+
+/**
  * Parses an Excel/CSV File into an array of row objects keyed by header.
  * @param {File} file
  * @returns {Promise<object[]>}
